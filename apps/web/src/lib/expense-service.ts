@@ -5,6 +5,7 @@ import type {
   ExpenseTimelineStatus,
 } from "../components/expense-timeline";
 import { getApiBaseUrl, getApiClient } from "./api-client";
+import { fetchFundBalances } from "./fund-balances";
 
 export interface DashboardExpenseItem {
   readonly id: string;
@@ -115,10 +116,10 @@ export function toDashboardExpenseItem(exp: {
 
 export async function fetchFundTreasurerData(fundId: string): Promise<FundTreasurerData> {
   const client = getApiClient();
-  const [summaryRes, expensesRes, balancesRes] = await Promise.all([
+  const [summaryRes, expensesRes, balances] = await Promise.all([
     client.GET("/v1/funds/{fundId}/public/summary", { params: { path: { fundId } } }),
     client.GET("/v1/funds/{fundId}/expenses", { params: { path: { fundId } } }),
-    client.GET("/v1/funds/{fundId}/balances", { params: { path: { fundId } } }),
+    fetchFundBalances(fundId),
   ]);
 
   if (summaryRes.error) {
@@ -127,8 +128,6 @@ export async function fetchFundTreasurerData(fundId: string): Promise<FundTreasu
   if (expensesRes.error) {
     throw new Error(expensesRes.error?.error?.message ?? "Could not load fund expenses");
   }
-
-  if (balancesRes.error) throw new Error(balancesRes.error.error.message);
 
   const allExpenses = (expensesRes.data ?? []).map(toDashboardExpenseItem);
   const pending = allExpenses.filter(
@@ -139,14 +138,10 @@ export async function fetchFundTreasurerData(fundId: string): Promise<FundTreasu
       e.status === "approved",
   );
 
-  const totalBalancePaise = paise(Number(balancesRes.data.bankPaise));
-  const spendableBalancePaise = paise(Number(balancesRes.data.availablePaise));
-
   return {
     fundId,
     fundName: summaryRes.data.name ?? `Community Fund (${fundId})`,
-    totalBalancePaise,
-    spendableBalancePaise,
+    ...balances,
     pendingExpenses: pending,
   };
 }

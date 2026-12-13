@@ -2,7 +2,6 @@ import type { Server } from "node:http";
 import { resolve } from "node:path";
 import { serve } from "@hono/node-server";
 import { createSql, ensureFundPseudonym, type Sql } from "@yen/db";
-import { getBalances } from "@yen/ledger";
 import {
   ExotelSmsProvider,
   PostgresFundSubscriptionStore,
@@ -25,8 +24,8 @@ import { PostgresDisplayNameStore } from "./display-name-store.js";
 import { PostgresDonationPledgeStore } from "./donation-store.js";
 import { PostgresEvidenceStore } from "./evidence-store-postgres.js";
 import { PostgresExpenseObjectionStore } from "./expense-objections.js";
-import { PostgresExpenseStore } from "./expense-store.js";
 import { FileSystemStorageAdapter } from "./filesystem-storage.js";
+import { ledgerDependencies } from "./fund-balances.js";
 import { PostgresFundStore } from "./fund-store.js";
 import { collectHealth } from "./health.js";
 import { createServerLifecycle, type ServerLifecycle, shutdownOnSignal } from "./lifecycle.js";
@@ -418,12 +417,7 @@ export async function startServer(
     ...(sql ? { fundSubscriptionStore: new PostgresFundSubscriptionStore(sql) } : {}),
     ...(sql ? { reconciliationStore: new PostgresReconciliationStore(sql) } : {}),
     ...(sql ? { displayNameStore: new PostgresDisplayNameStore(sql) } : {}),
-    ...(sql
-      ? {
-          expenseStore: new PostgresExpenseStore(sql),
-          readFundBalances: (fundId: string) => getBalances(sql, fundId),
-        }
-      : {}),
+    ...ledgerDependencies(sql),
     ...(sql ? { fundStore: new PostgresFundStore(sql) } : {}),
     ...(sql ? { alertStore: new PostgresAlertStore(sql) } : {}),
     ...(sql && evidenceStorage
