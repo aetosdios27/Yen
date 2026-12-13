@@ -2,12 +2,12 @@
   {
     "file": "apps/api/src/app.ts",
     "rule": "file-size",
-    "count": 2814
+    "count": 2813
   },
   {
     "file": "apps/api/src/app.ts",
     "rule": "function-size",
-    "count": 2593
+    "count": 2592
   },
   {
     "file": "apps/api/src/auth/index.ts",
@@ -37,7 +37,7 @@
   {
     "file": "apps/api/src/dependencies.ts",
     "rule": "file-size",
-    "count": 399
+    "count": 398
   },
   {
     "file": "apps/api/src/dependencies.ts",
@@ -222,12 +222,12 @@
   {
     "file": "apps/web/src/app/funds/[fundId]/approvals/[expenseId]/page.tsx",
     "rule": "file-size",
-    "count": 160
+    "count": 153
   },
   {
     "file": "apps/web/src/app/funds/[fundId]/approvals/[expenseId]/page.tsx",
     "rule": "function-size",
-    "count": 127
+    "count": 123
   },
   {
     "file": "apps/web/src/app/funds/[fundId]/approvals/[expenseId]/page.tsx",
@@ -262,12 +262,12 @@
   {
     "file": "apps/web/src/app/funds/[fundId]/treasurer/page.tsx",
     "rule": "file-size",
-    "count": 28
+    "count": 4
   },
   {
     "file": "apps/web/src/app/funds/[fundId]/treasurer/page.tsx",
     "rule": "function-size",
-    "count": 48
+    "count": 41
   },
   {
     "file": "apps/web/src/app/funds/[fundId]/treasurer/page.tsx",
@@ -542,7 +542,7 @@
   {
     "file": "apps/web/src/lib/expense-service.ts",
     "rule": "file-size",
-    "count": 35
+    "count": 34
   },
   {
     "file": "apps/web/src/lib/observability.ts",
