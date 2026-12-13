@@ -128,7 +128,7 @@ describe("TreasurerPage", () => {
     expect(screen.queryByText("New Expense")).toBeNull();
     expect(screen.queryByText("Total balance")).toBeNull();
     expect(screen.getByText("Approvals (1 of 2)")).toBeTruthy();
-    expect(screen.getAllByRole("link", { name: "Review" })[0]?.getAttribute("href")).toBe(
+    expect(screen.getByRole("link", { name: "Ramesh Hardware" }).getAttribute("href")).toBe(
       "/funds/demo-fund/approvals/exp-101",
     );
   });

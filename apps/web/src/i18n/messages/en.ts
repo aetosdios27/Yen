@@ -601,7 +601,15 @@ export const en = {
       "Statement imported, but no transactions matched. The expense remains unpaid until its bank debit matches.",
   },
 
+  workspace: {
+    navLabel: "Fund",
+    overview: "Overview",
+    publicRecord: "Public record",
+    checkRecord: "Check a record",
+  },
+
   treasurer: {
+    awaitingBank: "Waiting for the bank debit",
     title: "Treasurer dashboard",
     totalBalance: "Total balance",
     spendableBalance: "Spendable balance",

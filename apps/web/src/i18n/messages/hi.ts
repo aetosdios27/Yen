@@ -582,7 +582,15 @@ export const hi: Messages = {
     unmatched: "स्टेटमेंट आयात हुआ, लेकिन कोई लेन-देन नहीं मिला। बैंक डेबिट का मिलान होने तक खर्च अवैतनिक रहेगा।",
   },
 
+  workspace: {
+    navLabel: "फ़ंड",
+    overview: "सारांश",
+    publicRecord: "सार्वजनिक रिकॉर्ड",
+    checkRecord: "रिकॉर्ड जाँचें",
+  },
+
   treasurer: {
+    awaitingBank: "बैंक से भुगतान कटने की प्रतीक्षा",
     title: "खजांची डैशबोर्ड",
     totalBalance: "कुल शेष",
     spendableBalance: "खर्च योग्य शेष",

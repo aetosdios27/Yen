@@ -260,21 +260,6 @@
     "count": 1
   },
   {
-    "file": "apps/web/src/app/funds/[fundId]/treasurer/page.tsx",
-    "rule": "file-size",
-    "count": 4
-  },
-  {
-    "file": "apps/web/src/app/funds/[fundId]/treasurer/page.tsx",
-    "rule": "function-size",
-    "count": 41
-  },
-  {
-    "file": "apps/web/src/app/funds/[fundId]/treasurer/page.tsx",
-    "rule": "jsx-literal",
-    "count": 1
-  },
-  {
     "file": "apps/web/src/app/global-error.tsx",
     "rule": "jsx-literal",
     "count": 3
