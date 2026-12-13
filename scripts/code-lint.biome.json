@@ -11,7 +11,7 @@
       "style": {
         "noJsxLiterals": {
           "level": "error",
-          "options": { "noStrings": false, "allowedStrings": ["·", "—", ":", "/", "(", ")"] }
+          "options": { "noStrings": false, "allowedStrings": ["·", "—", ":", "/", "(", ")", ",", "."] }
         }
       }
     }

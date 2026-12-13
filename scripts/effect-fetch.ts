@@ -34,7 +34,7 @@ export function findEffectFetches(source: Source): Violation[] {
         file: source.file,
         line: source.text.slice(0, match.index).split("\n").length,
         rule: "effect-fetch",
-        message: "Fetch on the server, or through a data hook, not inside useEffect.",
+        message: "Fetch on the server, not inside useEffect.",
       },
     ];
   });
