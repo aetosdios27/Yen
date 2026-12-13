@@ -389,7 +389,12 @@ describe("journey 3: treasurer files an expense request", () => {
     expect(screen.getByText("Spendable balance")).toBeDefined();
     expect(screen.getByText("Expenses awaiting completion")).toBeDefined();
     expect(screen.getByRole("link", { name: "New Expense" })).toBeDefined();
-    expect(screen.getByRole("link", { name: "Review" })).toBeDefined();
+    // The whole row is the link, so it is named by the payee.
+    expect(
+      screen
+        .getAllByRole("link")
+        .some((link) => link.getAttribute("href")?.includes("/approvals/")),
+    ).toBe(true);
   });
 
   it("renders the new expense form", async () => {

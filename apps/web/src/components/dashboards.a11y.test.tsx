@@ -243,7 +243,7 @@ describe("Dashboard and Approver A11y & Navigation", () => {
           </LocaleProvider>,
         );
         await waitFor(() => {
-          expect(screen.getByRole("list")).toBeDefined();
+          expect(screen.getByText("हार्डवेयर स्टोर")).toBeDefined();
         });
         expect(await runAxe(container)).toHaveNoViolations();
       } finally {
