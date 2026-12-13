@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
+import { ApprovalDecisionBanner } from "../../../../../components/approval-decision-banner";
 import { ApprovalPinModal } from "../../../../../components/approval-pin-modal";
 import { Button } from "../../../../../components/button";
 import { ExpenseBankMatch } from "../../../../../components/expense-bank-match";
@@ -297,24 +298,7 @@ export default function ApproverPage({ params }: ApproverPageProps) {
             />
           ) : null}
 
-          {/* Already Decided Banners */}
-          {isSettled ? (
-            <div
-              role="status"
-              className="flex items-center gap-2.5 rounded-card border-2 border-verified-border bg-verified-bg p-4 font-semibold text-verified-ink"
-            >
-              <CheckCircleIcon className="h-6 w-6 shrink-0" />
-              <span>{t("approver.alreadyApproved")}</span>
-            </div>
-          ) : isRejected ? (
-            <div
-              role="status"
-              className="flex items-center gap-2.5 rounded-card border-2 border-rejected-border bg-rejected-bg p-4 font-semibold text-rejected-ink"
-            >
-              <XCircleIcon className="h-6 w-6 shrink-0" />
-              <span>{t("approver.alreadyRejected")}</span>
-            </div>
-          ) : null}
+          <ApprovalDecisionBanner status={expense.status} />
 
           {/* Decision Action Bar (Mobile thumb zone sticky / Desktop standard) */}
           {isPending ? (

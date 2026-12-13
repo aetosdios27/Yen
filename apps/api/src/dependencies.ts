@@ -4,10 +4,8 @@ import { uuidv7 } from "@yen/db";
 import { type PseudonymId, parsePseudonymId } from "@yen/eventlog";
 import { type ApprovalProofVerifier, type ExpenseStore, InMemoryExpenseStore } from "@yen/ledger";
 import { type FundSubscriptionStore, MemoryFundSubscriptionStore } from "@yen/notifications";
-import type { FundRole } from "@yen/policy";
-import { failClosedPayeeVerifier, type PayeeVerifier } from "@yen/policy";
-import type { AuditBundle, DeliveryProvider } from "@yen/shared";
-import { paise } from "@yen/shared";
+import { type FundRole, failClosedPayeeVerifier, type PayeeVerifier } from "@yen/policy";
+import { type AuditBundle, type DeliveryProvider, paise } from "@yen/shared";
 import type { Context } from "hono";
 import { type AlertStore, MemoryAlertStore } from "./alert-store.js";
 import {
@@ -24,6 +22,7 @@ import { type DeviceSignatureStore, MemoryDeviceSignatureStore } from "./device-
 import { createErrorReporter, type ErrorReporter } from "./error-reporter.js";
 import { PostgresEvidenceStore } from "./evidence-store-postgres.js";
 import type { PostgresExpenseObjectionStore } from "./expense-objections.js";
+import type { FundBalanceDependencies } from "./fund-balances.js";
 import type { HealthReport } from "./health.js";
 import { jsonLogger, type Logger } from "./logging.js";
 import { MemoryPayeeProfileStore, type PayeeProfileStore } from "./payee-rules/profile-store.js";
@@ -428,10 +427,7 @@ export interface AuditBundleProvider {
   getRecordProof(fundId: string, recordId: string): Promise<Record<string, unknown> | null>;
 }
 
-export interface AppDependencies {
-  readonly readFundBalances?:
-    | ((fundId: string) => Promise<import("@yen/ledger").FundBalances>)
-    | undefined;
+export interface AppDependencies extends FundBalanceDependencies {
   readonly waitlistStore: WaitlistStore;
   readonly sql?: Sql | undefined;
   readonly auditBundleProvider?: AuditBundleProvider | undefined;

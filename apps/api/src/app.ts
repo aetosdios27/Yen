@@ -154,7 +154,7 @@ import {
 import { registerDeviceSignatureRoutes } from "./device-signature/routes.js";
 import { DeviceSignatureFailure, DeviceSignatureService } from "./device-signature/service.js";
 import { ApiError, errorBody, errorStatus, ReadinessError, StoreError } from "./errors.js";
-import { registerFundVisibilityRoute } from "./fund-routes.js";
+import { registerFundRoutes } from "./fund-routes.js";
 import { collectHealth, type HealthReport } from "./health.js";
 import { getVerifiedEvidenceObject } from "./integrity-job.js";
 import { logMethod } from "./logging.js";
@@ -910,13 +910,11 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
     if (!entry) throw new ApiError("not_found");
     return { id: id.value, resource: { kind: "fund", fund: entry } as const };
   };
-  registerFundVisibilityRoute(app, {
-    readFundBalances: deps.readFundBalances,
+  registerFundRoutes(app, {
+    ...deps,
     fundStore: funds,
     getFund: getFundOrNotFound,
     authorizeFund: authorizedFund,
-    policy: deps.policy,
-    clock: deps.clock,
   });
   const publicFundContext = async (fundId: string, principal: Principal | null) => {
     const startedAt = performance.now();
