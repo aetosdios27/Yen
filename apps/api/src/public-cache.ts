@@ -35,6 +35,10 @@ export type CacheEntryMeta = {
   readonly cacheTag?: string;
 };
 
+export type CacheLoadOptions = {
+  readonly revalidate?: boolean;
+} & CacheEntryMeta;
+
 /**
  * Per-instance cache for anonymous fund reads.
  *
@@ -44,7 +48,10 @@ export type CacheEntryMeta = {
  */
 export class PublicReadCache {
   readonly #entries = new Map<string, CachedEntry>();
-  readonly #inFlight = new Map<string, Promise<CachedEntry>>();
+  readonly #inFlight = new Map<
+    string,
+    { result: Promise<CacheHit<unknown>>; revalidate: boolean }
+  >();
   readonly #clock: () => number;
   readonly #freshMs: number;
   readonly #staleMs: number;
@@ -59,6 +66,12 @@ export class PublicReadCache {
 
   #key(fundId: string, kind: string): string {
     return `${fundId}${KEY_SEPARATOR}${kind}`;
+  }
+
+  #deleteByPrefix<V>(map: Map<string, V>, prefix: string): void {
+    for (const key of map.keys()) {
+      if (key.startsWith(prefix)) map.delete(key);
+    }
   }
 
   read(fundId: string, kind: string): CachedEntry | undefined {
@@ -86,14 +99,11 @@ export class PublicReadCache {
     return entry;
   }
 
-  /** Drops every cached read for one fund and leaves every other fund intact. */
   invalidateFund(fundId: string): void {
     const prefix = `${fundId}${KEY_SEPARATOR}`;
-    for (const key of this.#entries.keys()) {
-      if (key.startsWith(prefix)) this.#entries.delete(key);
-    }
+    this.#deleteByPrefix(this.#entries, prefix);
+    this.#deleteByPrefix(this.#inFlight, prefix);
   }
-
   /**
    * Returns a fresh entry, or reads the origin once for every concurrent caller.
    * When the origin fails inside the stale window the last good entry is served.
@@ -102,7 +112,7 @@ export class PublicReadCache {
     fundId: string,
     kind: string,
     produce: () => Promise<T>,
-    options: { revalidate?: boolean } & CacheEntryMeta = {},
+    options: CacheLoadOptions = {},
   ): Promise<CacheHit<T>> {
     const key = this.#key(fundId, kind);
     const cached = this.#entries.get(key);
@@ -112,24 +122,43 @@ export class PublicReadCache {
     }
 
     const running = this.#inFlight.get(key);
-    if (running) {
-      const shared = await running;
-      return { ...shared, body: shared.body as T, stale: false };
+    if (running && (!options.revalidate || running.revalidate)) {
+      return (await running.result) as CacheHit<T>;
     }
 
-    const pending = produce().then((body) => this.write(fundId, kind, body, options));
-    this.#inFlight.set(key, pending);
-    try {
-      const fresh = await pending;
-      return { ...fresh, body: fresh.body as T, stale: false };
-    } catch (error) {
-      if (!options.revalidate && cached && now - cached.storedAt < this.#freshMs + this.#staleMs) {
-        return { ...cached, body: cached.body as T, stale: true };
-      }
-      throw error;
-    } finally {
-      this.#inFlight.delete(key);
-    }
+    const result: Promise<CacheHit<T>> = Promise.resolve()
+      .then(produce)
+      .then((body) => {
+        if (this.#inFlight.get(key)?.result === result) {
+          if (body === null) this.#entries.delete(key);
+          else {
+            return { ...this.write(fundId, kind, body, options), body, stale: false };
+          }
+        }
+        return {
+          body,
+          etag: options.etag ?? (body === null ? "" : etagFor(body)),
+          ...(options.cacheTag ? { cacheTag: options.cacheTag } : {}),
+          storedAt: this.#clock(),
+          stale: false,
+        };
+      })
+      .catch((error: unknown) => {
+        if (
+          !options.revalidate &&
+          this.#inFlight.get(key)?.result === result &&
+          cached &&
+          this.#clock() - cached.storedAt < this.#freshMs + this.#staleMs
+        ) {
+          return { ...cached, body: cached.body as T, stale: true };
+        }
+        throw error;
+      })
+      .finally(() => {
+        if (this.#inFlight.get(key)?.result === result) this.#inFlight.delete(key);
+      });
+    this.#inFlight.set(key, { result, revalidate: options.revalidate ?? false });
+    return result;
   }
 
   #evictOverflow(): void {
