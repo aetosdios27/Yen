@@ -832,4 +832,112 @@ describe("public fund privacy leakage matrix", () => {
     expect(await warm.json()).toMatchObject({ pledgedPaise: "200" });
     expect(callCount).toBe(2);
   });
+
+  it("deduplicates timeline display names and skips evidence reads for anonymous expense detail", async () => {
+    const cache = new PublicReadCache({ clock: () => startedAt });
+    const fundStore = new MemoryFundStore();
+    const baseDisplay = new MemoryDisplayNameStore();
+    const requester = "psn_00000000-0000-4000-8000-000000000021";
+    baseDisplay.set(fundA, requester, "Aarav Sharma");
+    let displayNameLookups = 0;
+    const displayNameStore: AppDependencies["displayNameStore"] = {
+      get: async (id, pseudonymId) => {
+        displayNameLookups += 1;
+        return baseDisplay.get(id, pseudonymId);
+      },
+      officeholderNamesShown: (id) => baseDisplay.officeholderNamesShown(id),
+    };
+
+    const baseExpenses = new InMemoryExpenseStore();
+    const firstExpense = { ...expense(fundA), amountPaise: 2500 } as unknown as ExpenseRequest;
+    const secondExpense = {
+      ...expense(fundA),
+      id: "00000000-0000-4000-8000-000000000029",
+      amountPaise: 2500,
+    } as unknown as ExpenseRequest;
+    let expenseGets = 0;
+    const expenseStore: AppDependencies["expenseStore"] = {
+      ...baseExpenses,
+      list: async () => [firstExpense, secondExpense],
+      get: async (id) => {
+        expenseGets += 1;
+        return id === firstExpense.id ? firstExpense : null;
+      },
+      save: baseExpenses.save.bind(baseExpenses),
+      atomicApprove: baseExpenses.atomicApprove.bind(baseExpenses),
+    };
+
+    const baseEvidence = new MemoryEvidenceStore();
+    const evidenceRecord: StoredEvidence = {
+      evidenceId: "00000000-0000-4000-8000-000000000031",
+      fundId: fundA,
+      expenseId: firstExpense.id,
+      fileSha256: "d".repeat(64),
+      mimeType: "application/pdf",
+      fileSizeBytes: 12,
+      fileName: "bill.pdf",
+      objectKey: "obj-1",
+      duplicateDetected: false,
+      isDuplicate: false,
+      vendorName: "Private Vendor Name",
+      createdAt: "2026-10-28T00:00:00.000Z",
+      scan: { scannerName: "test", signatureVersion: "v1", result: "clean" },
+    };
+    await baseEvidence.save(evidenceRecord);
+    let evidenceGets = 0;
+    const evidenceStore: AppDependencies["evidenceStore"] = {
+      ...baseEvidence,
+      expenseBelongsToFund: baseEvidence.expenseBelongsToFund.bind(baseEvidence),
+      save: baseEvidence.save.bind(baseEvidence),
+      findBySha256: baseEvidence.findBySha256.bind(baseEvidence),
+      getByExpense: async (id, expenseId) => {
+        evidenceGets += 1;
+        return baseEvidence.getByExpense(id, expenseId);
+      },
+    };
+
+    const shared = {
+      fundStore,
+      expenseStore,
+      evidenceStore,
+      displayNameStore,
+      publicReadCache: cache,
+      policy: devPolicy,
+      clock: () => startedAt,
+      logger: { log: () => undefined },
+      rateLimits: {
+        ip: { capacity: 500, refillMs: 60_000 },
+        principal: { capacity: 500, refillMs: 60_000 },
+      },
+    } satisfies Partial<AppDependencies>;
+    const ownerApp = createApp({ ...shared, principal: owner, idGenerator: () => fundA });
+    const donorApp = createApp({ ...shared, principal: donor, idGenerator: () => fundA });
+    const publicApp = createApp({ ...shared, principal: null, idGenerator: () => fundA });
+    await createFund(ownerApp, "dedupe-fund", "public");
+
+    const timeline = await publicApp.request(`/v1/funds/${fundA}/public/timeline`);
+    expect(timeline.status).toBe(200);
+    expect(displayNameLookups).toBe(1);
+
+    const anonDetails = await Promise.all(
+      Array.from({ length: 10 }, () =>
+        publicApp.request(`/v1/funds/${fundA}/public/expenses/${firstExpense.id}`),
+      ),
+    );
+    expect(anonDetails.every((response) => response.status === 200)).toBe(true);
+    expect(evidenceGets).toBe(0);
+    expect(expenseGets).toBe(1);
+
+    // Donor view still loads vendorName privately without writing to the public cache.
+    const donorDetail = await donorApp.request(
+      `/v1/funds/${fundA}/public/expenses/${firstExpense.id}`,
+    );
+    expect(donorDetail.status).toBe(200);
+    expect(donorDetail.headers.get("cache-control")).toBe(PRIVATE_READ_CACHE_CONTROL);
+    expect(await donorDetail.json()).toMatchObject({ payeeName: "Private Vendor Name" });
+    expect(evidenceGets).toBe(1);
+    expect(JSON.stringify(cache.read(fundA, `expense:${firstExpense.id}`)?.body)).not.toContain(
+      "Private Vendor Name",
+    );
+  });
 });

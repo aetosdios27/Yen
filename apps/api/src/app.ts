@@ -198,6 +198,7 @@ import {
 import { PublicReadCache } from "./public-cache.js";
 import { publicExpenseDetailRoute, publicExpenseProofsRoute } from "./public-expense-contract.js";
 import { createPublicReadHelpers, setFundReadCache } from "./public-fund-read.js";
+import { buildPublicTimelineItems } from "./public-fund-timeline.js";
 import { MemoryReceiptStore } from "./receipt-store.js";
 import { parseBankStatementCsv } from "./reconciliation/csv-parser.js";
 import { registerDebitReviewRoutes } from "./reconciliation/debit-review-routes.js";
@@ -1001,98 +1002,8 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
     if (await conditionalPublicRead(c, { fundId, kind: "timeline" })) return c.body(null, 304);
     const { actor, publicTier } = await publicFundContext(fundId, c.get("principal"));
     const read = await fundRead(c, { fundId, kind: "timeline", publicTier }, async () => {
-      const [expenses, donations, anchoredItems] = await Promise.all([
-        listFundExpenses(fundId),
-        deps.publicFundReadStore.donations(fundId),
-        deps.publicFundReadStore.anchoredItems(fundId),
-      ]);
-      const officeholderNamesShown = await deps.displayNameStore.officeholderNamesShown(fundId);
-      const expenseItems = await Promise.all(
-        expenses
-          .filter((expense) => expense.status !== "draft")
-          .map(async (expense) => {
-            const occurredAt =
-              expense.reconciledAt ??
-              expense.paidAt ??
-              expense.rejectedAt ??
-              expense.approvedAt ??
-              expense.submittedAt ??
-              expense.createdAt;
-            const statusWords: Record<string, string> = {
-              submitted: "A spending request was submitted.",
-              approved: "A spending request was approved.",
-              rejected: "A spending request was rejected.",
-              expired: "A spending request expired.",
-              paid: "An approved expense was marked paid.",
-              reconciled: "An expense was marked reconciled.",
-            };
-            const displayName = await deps.displayNameStore.get(fundId, expense.requesterId);
-            return {
-              id: expense.id,
-              occurredAt,
-              message: statusWords[expense.status] ?? "A fund activity was recorded.",
-              ...(displayName === null
-                ? {}
-                : {
-                    actorDisplayName: displayName,
-                    actorNameChoice: officeholderNamesShown
-                      ? ("full" as const)
-                      : ("initials" as const),
-                  }),
-              ...(expense.status === "paid" || expense.status === "reconciled"
-                ? { amountPaise: String(expense.amountPaise) }
-                : {}),
-              verified:
-                expense.status === "reconciled" && anchoredItems.has(expense.id)
-                  ? ("anchored" as const)
-                  : ("unverified" as const),
-            };
-          }),
-      );
-      const donationItems = donations.map((donation) => ({
-        itemType: "donation" as const,
-        id: donation.id,
-        occurredAt: donation.occurredAt,
-        message: "A donation was bank matched.",
-        ...(donation.donorDisplayName === null || donation.donorNameChoice === "anonymous"
-          ? {}
-          : {
-              actorDisplayName: donation.donorDisplayName,
-              actorNameChoice: donation.donorNameChoice,
-            }),
-        amountPaise: String(donation.amountPaise),
-        verified: anchoredItems.has(donation.id)
-          ? ("anchored" as const)
-          : ("bank-matched" as const),
-      }));
-      const refundItems = donations.flatMap((donation) =>
-        donation.refund
-          ? [
-              {
-                itemType: "refund" as const,
-                id: donation.refund.id,
-                occurredAt: donation.refund.occurredAt,
-                message: "A bank-matched donation was refunded.",
-                amountPaise: String(donation.amountPaise),
-                verified: donation.refund.anchored
-                  ? ("anchored" as const)
-                  : ("bank-matched" as const),
-              },
-            ]
-          : [],
-      );
-      const alertItems = (await alertStore.listForTimeline(fundId)).map((alert) => ({
-        id: alert.id,
-        occurredAt: alert.created_at.toISOString(),
-        message: "A fund alert was raised.",
-        alertType: alert.alert_type,
-        severity: alert.severity,
-        title: alert.title,
-        verified: "unverified" as const,
-      }));
-      const items = [...expenseItems, ...donationItems, ...refundItems, ...alertItems].sort(
-        (left, right) => left.occurredAt.localeCompare(right.occurredAt),
-      );
+      const expenses = await listFundExpenses(fundId);
+      const items = await buildPublicTimelineItems({ fundId, expenses, deps, alertStore });
       return redactFundReadModel(actor, {
         kind: "fund_timeline",
         fundId,

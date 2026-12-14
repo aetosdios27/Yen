@@ -2,12 +2,12 @@
   {
     "file": "apps/api/src/app.ts",
     "rule": "file-size",
-    "count": 2624
+    "count": 2535
   },
   {
     "file": "apps/api/src/app.ts",
     "rule": "function-size",
-    "count": 2440
+    "count": 2297
   },
   {
     "file": "apps/api/src/auth/index.ts",
