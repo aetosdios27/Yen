@@ -22,10 +22,8 @@ import {
 } from "@yen/ledger";
 import { MemoryFundSubscriptionStore } from "@yen/notifications";
 import {
-  DEFAULT_FUND_POLICY,
   isStaffRole,
   isValidRole,
-  can as policyCan,
   redactExpenseDetails,
   redactExpenseProofs,
   redactFundReadModel,
@@ -197,17 +195,9 @@ import {
   PrivacyNotFoundError,
   PrivacyUnavailableError,
 } from "./privacy-store.js";
-import {
-  eventHashEtag,
-  FUND_HEAD_KIND,
-  fundCacheTags,
-  matchesEtag,
-  PRIVATE_READ_CACHE_CONTROL,
-  PUBLIC_READ_CACHE_CONTROL,
-  PublicReadCache,
-  STALE_WARNING,
-} from "./public-cache.js";
+import { PublicReadCache } from "./public-cache.js";
 import { publicExpenseDetailRoute, publicExpenseProofsRoute } from "./public-expense-contract.js";
+import { createPublicReadHelpers, setFundReadCache } from "./public-fund-read.js";
 import { MemoryReceiptStore } from "./receipt-store.js";
 import { parseBankStatementCsv } from "./reconciliation/csv-parser.js";
 import { registerDebitReviewRoutes } from "./reconciliation/debit-review-routes.js";
@@ -916,188 +906,8 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
     getFund: getFundOrNotFound,
     authorizeFund: authorizedFund,
   });
-  const publicFundContext = async (fundId: string, principal: Principal | null) => {
-    const startedAt = performance.now();
-    const entry = await funds.get(fundId);
-    const parsedFundId = parseFundId(fundId);
-    if (!parsedFundId.ok) throw new ApiError("not_found");
-    const visibilityTier = entry?.fund.visibility ?? "private";
-    const requestedRole: string | undefined =
-      principal?.role ?? principal?.roles?.find(isValidRole);
-    const isOwner =
-      principal !== null &&
-      principal.id === entry?.owner &&
-      (deps.fundStore?.persistent !== true || principal.roles?.includes("owner") === true);
-    const role = isOwner
-      ? "owner"
-      : requestedRole && isValidRole(requestedRole)
-        ? requestedRole
-        : "public";
-    const actor = principal
-      ? {
-          id: principal.id,
-          role,
-          ...(principal.roles ? { roles: principal.roles.filter(isValidRole) } : {}),
-        }
-      : { role: "public" as const };
-    const allowed = policyCan(actor, "fund:read", {
-      kind: "fund",
-      fund: {
-        fundId: parsedFundId.value,
-        ownerId: entry?.owner ?? "",
-        policy: { ...DEFAULT_FUND_POLICY, visibilityTier },
-      },
-    });
-    if (!entry || !allowed) {
-      const remainingMs = 50 - (performance.now() - startedAt);
-      if (remainingMs > 0) await deps.sleep(remainingMs);
-      throw new ApiError("not_found");
-    }
-    return { entry, actor, publicTier: principal === null && visibilityTier === "public" };
-  };
-  const publicExpenseContext = async (
-    fundId: string,
-    expenseId: string,
-    principal: Principal | null,
-  ) => {
-    const fundContext = await publicFundContext(fundId, principal);
-    const parsedFundId = parseFundId(fundId);
-    if (!parsedFundId.ok) throw new ApiError("not_found");
-    const expense = await withSpan("db.expense.get", () => deps.expenseStore.get(expenseId));
-    if (
-      !expense ||
-      expense.fundId !== parsedFundId.value ||
-      (expense.status === "draft" &&
-        (fundContext.actor.role === "public" || fundContext.actor.role === "donor"))
-    ) {
-      throw new ApiError("not_found");
-    }
-    const proofs = await deps.evidenceStore.getByExpense(parsedFundId.value, expenseId);
-    return { ...fundContext, expense, proofs };
-  };
-  type FundReadOptions = { fundId: string; kind: string; publicTier: boolean };
-  const isNoCacheRequest = (c: Context<ApiEnv>) =>
-    c.req
-      .header("cache-control")
-      ?.split(",")
-      .some((directive) => directive.trim().toLowerCase() === "no-cache") ?? false;
-  const headReader = deps.publicFundHead;
-  // The head lookup must never block a page: when it fails the page path still
-  // runs and can fall back to the last good copy inside the stale window.
-  const fundHead = async (fundId: string, revalidate = false) => {
-    if (!headReader) return null;
-    try {
-      const hit = await publicReadCache.load(fundId, FUND_HEAD_KIND, () => headReader(fundId), {
-        revalidate,
-      });
-      return hit.body;
-    } catch {
-      return null;
-    }
-  };
-  const setPublicReadHeaders = (c: Context<ApiEnv>, etag: string | undefined, cacheTag: string) => {
-    c.header("cache-control", PUBLIC_READ_CACHE_CONTROL);
-    c.header("cache-tag", cacheTag);
-    // A signed-in visitor gets the private view at the same URL, so caches must not mix them.
-    c.header("vary", "authorization, cookie");
-    if (etag) c.header("etag", etag);
-  };
-  // Answers conditional anonymous reads before the fund context: a fresh cache
-  // entry costs zero queries and a matching event hash costs one head lookup.
-  const conditionalPublicRead = async (
-    c: Context<ApiEnv>,
-    options: { fundId: string; kind: string },
-  ): Promise<boolean> => {
-    if (c.get("principal")) return false;
-    const ifNoneMatch = c.req.header("if-none-match");
-    if (ifNoneMatch === undefined || isNoCacheRequest(c)) return false;
-    const fresh = publicReadCache.peekFresh(options.fundId, options.kind);
-    if (fresh) {
-      if (!matchesEtag(ifNoneMatch, fresh.etag)) return false;
-      setPublicReadHeaders(c, fresh.etag, fresh.cacheTag ?? fundCacheTags(options.fundId, null));
-      return true;
-    }
-    const head = await fundHead(options.fundId);
-    if (!head) return false;
-    const etag = eventHashEtag(options.fundId, head.latestEventHash, head.anchorStateHash);
-    if (!matchesEtag(ifNoneMatch, etag)) return false;
-    setPublicReadHeaders(c, etag, fundCacheTags(options.fundId, head.orgId));
-    return true;
-  };
-  // Only origin reads consume miss budget: single-flight joiners, cache hits and
-  // 304 answers never reach the guarded produce.
-  const requireMissBudget = async (c: Context<ApiEnv>) => {
-    const result = await deps.rateLimitStore.consume(
-      JSON.stringify(["fund_cache_miss", deps.clientIp(c)]),
-      deps.fundReadMissLimit,
-      deps.clock(),
-    );
-    if (!result.allowed) {
-      c.header("retry-after", String(result.retryAfterSeconds));
-      throw new ApiError(result.overloaded ? "overloaded" : "rate_limited");
-    }
-  };
-  const fundRead = async <T>(
-    c: Context<ApiEnv>,
-    options: FundReadOptions,
-    produce: () => Promise<T>,
-  ): Promise<{ notModified: boolean; body: T }> => {
-    if (!options.publicTier) {
-      const body = await produce();
-      c.header("cache-control", PRIVATE_READ_CACHE_CONTROL);
-      return { notModified: false, body };
-    }
-    const revalidate = isNoCacheRequest(c);
-    const ifNoneMatch = c.req.header("if-none-match");
-    const head = await fundHead(options.fundId, revalidate);
-    if (!revalidate && head) {
-      const etag = eventHashEtag(options.fundId, head.latestEventHash, head.anchorStateHash);
-      if (matchesEtag(ifNoneMatch, etag)) {
-        setPublicReadHeaders(c, etag, fundCacheTags(options.fundId, head.orgId));
-        return { notModified: true, body: undefined as T };
-      }
-    }
-    const meta = head
-      ? {
-          etag: eventHashEtag(options.fundId, head.latestEventHash, head.anchorStateHash),
-          cacheTag: fundCacheTags(options.fundId, head.orgId),
-        }
-      : { cacheTag: fundCacheTags(options.fundId, null) };
-    const hit = await publicReadCache.load(
-      options.fundId,
-      options.kind,
-      async () => {
-        await requireMissBudget(c);
-        return produce();
-      },
-      { revalidate, ...meta },
-    );
-    setPublicReadHeaders(c, hit.etag, hit.cacheTag ?? meta.cacheTag);
-    if (hit.stale) {
-      c.header("x-yen-data-as-of", new Date(hit.storedAt).toISOString());
-      c.header("warning", STALE_WARNING);
-    }
-    return {
-      notModified: matchesEtag(ifNoneMatch, hit.etag),
-      body: hit.body,
-    };
-  };
-  const setFundReadCache = (
-    c: Context<ApiEnv>,
-    publicTier: boolean,
-    body: unknown,
-    entry: FundRecord,
-  ) => {
-    if (!publicTier) {
-      c.header("cache-control", "private, no-store");
-      return;
-    }
-    const serialized = JSON.stringify(body);
-    const etag = `"${crypto.createHash("sha256").update(serialized).digest("hex")}"`;
-    c.header("etag", etag);
-    c.header("cache-tag", fundCacheTags(entry.fund.id, entry.orgId));
-    c.header("cache-control", PUBLIC_READ_CACHE_CONTROL);
-  };
+  const { publicFundContext, publicExpenseContext, conditionalPublicRead, fundRead } =
+    createPublicReadHelpers({ deps, funds, publicReadCache });
   const publicDataGaps = [
     "Authenticated member assignments are not loaded into sessions; donor and member access requires a role-bearing principal.",
   ];
@@ -1333,7 +1143,7 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
             latestAnchor.id,
             contractAddress,
           );
-          setFundReadCache(c, publicTier, bundle, entry);
+          setFundReadCache({ context: c, publicTier, body: bundle, entry });
           return c.json(bundle as unknown as z.infer<typeof publicAuditBundleSchema>, 200);
         } catch {
           throw new ApiError("not_found");
@@ -1345,7 +1155,7 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
     if (deps.auditBundleProvider) {
       const bundle = await deps.auditBundleProvider.getAuditBundle(fundId);
       if (bundle) {
-        setFundReadCache(c, publicTier, bundle, entry);
+        setFundReadCache({ context: c, publicTier, body: bundle, entry });
         return c.json(bundle as unknown as z.infer<typeof publicAuditBundleSchema>, 200);
       }
     }
@@ -1485,7 +1295,7 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
                   sequence: Number(anchor.chain_sequence),
                 },
               };
-              setFundReadCache(c, publicTier, body, entry);
+              setFundReadCache({ context: c, publicTier, body, entry });
               return c.json(body, 200);
             }
           }
@@ -1502,7 +1312,7 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
             estimatedAnchorMinutes: 10,
           },
         };
-        setFundReadCache(c, publicTier, body, entry);
+        setFundReadCache({ context: c, publicTier, body, entry });
         return c.json(body, 200);
       }
       throw new ApiError("not_found");
@@ -1511,7 +1321,7 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
     if (deps.auditBundleProvider) {
       const proof = await deps.auditBundleProvider.getRecordProof(fundId, recordId);
       if (proof) {
-        setFundReadCache(c, publicTier, proof, entry);
+        setFundReadCache({ context: c, publicTier, body: proof, entry });
         return c.json(proof as unknown as z.infer<typeof publicRecordProofSchema>, 200);
       }
     }
@@ -1521,7 +1331,7 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
 
   app.openapi(publicExpenseDetailRoute, async (c) => {
     const { fundId, expenseId } = c.req.valid("param");
-    const { actor, publicTier, expense, proofs } = await publicExpenseContext(
+    const { actor, publicTier, expense } = await publicExpenseContext(
       fundId,
       expenseId,
       c.get("principal"),
@@ -1530,6 +1340,10 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
       c,
       { fundId, kind: `expense:${expenseId}`, publicTier },
       async () => {
+        const proofs =
+          actor.role === "public"
+            ? []
+            : await deps.evidenceStore.getByExpense(expense.fundId, expenseId);
         const payeeName = proofs.find((proof) => proof.vendorName)?.vendorName;
         return redactExpenseDetails(actor, {
           kind: "expense_details",
@@ -1551,15 +1365,12 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
   });
   app.openapi(publicExpenseProofsRoute, async (c) => {
     const { fundId, expenseId } = c.req.valid("param");
-    const { actor, publicTier, proofs } = await publicExpenseContext(
-      fundId,
-      expenseId,
-      c.get("principal"),
-    );
+    const { actor, publicTier } = await publicExpenseContext(fundId, expenseId, c.get("principal"));
     const read = await fundRead(
       c,
       { fundId, kind: `expense-proofs:${expenseId}`, publicTier },
       async () => {
+        const proofs = await deps.evidenceStore.getByExpense(fundId, expenseId);
         const proofRecords = await Promise.all(
           proofs.map(async (proof) => {
             if (actor.role === "public") {
