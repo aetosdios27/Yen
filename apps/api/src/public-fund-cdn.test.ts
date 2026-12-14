@@ -539,4 +539,121 @@ describe("public fund privacy leakage matrix", () => {
     expect(ownerView.headers.get("cache-tag")).toBeNull();
     expect(ownerView.headers.get("etag")).toBeNull();
   });
+  it("removes a stale validator when a refreshed head disappears", async () => {
+    const cache = new PublicReadCache({ clock: Date.now });
+    await cache.load(fundA, FUND_HEAD_KIND, async () => hashOne);
+    await cache.load(fundA, FUND_HEAD_KIND, async () => null, {
+      revalidate: true,
+    });
+    const fresh = await cache.load(fundA, FUND_HEAD_KIND, async () => hashTwo);
+    expect(fresh.body).toBe(hashTwo);
+  });
+
+  it("discards an in-flight cache write if the fund is invalidated mid-flight", async () => {
+    let releaseRead: () => void = () => undefined;
+    let readStarted: () => void = () => undefined;
+    const inFlightRead = new Promise<void>((resolve) => {
+      readStarted = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    const cache = new PublicReadCache({ clock: () => startedAt });
+    const fundStore = new MemoryFundStore();
+    let donationsCalls = 0;
+    const shared = {
+      fundStore,
+      publicReadCache: cache,
+      publicFundReadStore: {
+        pledgedPaise: async () => 0n,
+        anchoredItems: async () => new Set<string>(),
+        donations: async () => {
+          donationsCalls += 1;
+          if (donationsCalls === 1) {
+            readStarted();
+            await gate;
+          }
+          return [];
+        },
+      },
+      policy: devPolicy,
+      clock: () => startedAt,
+      logger: { log: () => undefined },
+    } satisfies Partial<AppDependencies>;
+    const ownerApp = createApp({ ...shared, principal: owner, idGenerator: () => fundA });
+    const publicApp = createApp({ ...shared, principal: null, idGenerator: () => fundA });
+    await createFund(ownerApp, "race-fund", "public");
+
+    const staleReadPromise = publicApp.request(summaryUrl(fundA));
+    await inFlightRead;
+
+    const visibilityUpdate = await ownerApp.request(`/v1/funds/${fundA}/visibility`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", "Idempotency-Key": "flip-private" },
+      body: JSON.stringify({ visibility: "private", expectedVersion: 1 }),
+    });
+    expect(visibilityUpdate.status).toBe(200);
+
+    releaseRead();
+    const staleRead = await staleReadPromise;
+    expect(staleRead.status).toBe(200);
+    expect(cache.read(fundA, "summary")).toBeUndefined();
+    expect(cache.read(fundA, FUND_HEAD_KIND)).toBeUndefined();
+
+    const followUp = await publicApp.request(summaryUrl(fundA));
+    expect(followUp.status).toBe(404);
+  });
+
+  it("forces no-cache requests past an existing non-revalidating in-flight read", async () => {
+    let releaseFirst: () => void = () => undefined;
+    let firstEntered: () => void = () => undefined;
+    const firstStarted = new Promise<void>((resolve) => {
+      firstEntered = resolve;
+    });
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let callCount = 0;
+    const cache = new PublicReadCache({ clock: () => startedAt });
+    const fundStore = new MemoryFundStore();
+    const shared = {
+      fundStore,
+      publicReadCache: cache,
+      publicFundReadStore: {
+        pledgedPaise: async () => {
+          callCount += 1;
+          if (callCount === 1) {
+            firstEntered();
+            await firstGate;
+            return 100n;
+          }
+          return 200n;
+        },
+        anchoredItems: async () => new Set<string>(),
+        donations: async () => [],
+      },
+      policy: devPolicy,
+      clock: () => startedAt,
+      logger: { log: () => undefined },
+    } satisfies Partial<AppDependencies>;
+    const ownerApp = createApp({ ...shared, principal: owner, idGenerator: () => fundA });
+    const publicApp = createApp({ ...shared, principal: null, idGenerator: () => fundA });
+    await createFund(ownerApp, "nocache-race", "public");
+
+    const normalPromise = publicApp.request(summaryUrl(fundA));
+    await firstStarted;
+    const noCacheResponse = await publicApp.request(summaryUrl(fundA), {
+      headers: { "cache-control": "no-cache" },
+    });
+    expect(noCacheResponse.status).toBe(200);
+    expect(await noCacheResponse.json()).toMatchObject({ pledgedPaise: "200" });
+
+    releaseFirst();
+    const normalResponse = await normalPromise;
+    expect(normalResponse.status).toBe(200);
+    expect(callCount).toBe(2);
+    const warm = await publicApp.request(summaryUrl(fundA));
+    expect(await warm.json()).toMatchObject({ pledgedPaise: "200" });
+    expect(callCount).toBe(2);
+  });
 });
