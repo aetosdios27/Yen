@@ -1,5 +1,5 @@
-import { randomInt } from "node:crypto";
-import { migrate, publicAnchoredItemsSql, uuidv7 } from "@yen/db";
+import { createHash, randomInt } from "node:crypto";
+import { ensureFundPseudonym, migrate, publicAnchoredItemsSql, type Sql, uuidv7 } from "@yen/db";
 import { pseudonymIdSchema } from "@yen/eventlog";
 import { createDraftRequest, getBalances, recordRefund } from "@yen/ledger";
 import { AnchoringWorker, type RootSigner, reconcileAnchors } from "@yen/queue";
@@ -9,14 +9,25 @@ import * as z from "zod";
 import { databaseSuite } from "../../../packages/db/src/test/database.js";
 import { initLedgerSchema } from "../../../packages/ledger/src/schema.js";
 import { FakeChain } from "../../../packages/queue/src/test/fake-chain.js";
+import { PostgresAlertStore } from "./alert-store.js";
 import { createApp } from "./app.js";
+import { PostgresDisplayNameStore } from "./display-name-store.js";
 import { PostgresDonationPledgeStore } from "./donation-store.js";
+import { PostgresEvidenceStore } from "./evidence-store-postgres.js";
 import { PostgresExpenseStore } from "./expense-store.js";
 import { PostgresFundStore } from "./fund-store.js";
-import { PublicReadCache } from "./public-cache.js";
+import { devPolicy } from "./policy.js";
+import {
+  eventHashEtag,
+  FUND_HEAD_KIND,
+  PRIVATE_READ_CACHE_CONTROL,
+  PUBLIC_READ_CACHE_CONTROL,
+  PublicReadCache,
+} from "./public-cache.js";
 import { PostgresPublicFundHeadStore, PostgresPublicFundReadStore } from "./public-fund-store.js";
 import { PostgresReceiptStore } from "./receipt-store.js";
 import { PostgresReconciliationStore } from "./reconciliation/postgres-store.js";
+import { MemoryStorageAdapter } from "./storage.js";
 
 const signer = {
   getAccount: async () => {
@@ -490,5 +501,445 @@ databaseSuite("public HTTP financial proof with Postgres stores", (sql) => {
     ]) {
       expect(bytes).not.toContain(secret);
     }
+  });
+
+  it("coalesces 1000 concurrent anonymous requests against real Postgres without redundant auth or evidence reads", async () => {
+    const queryCounts = {
+      auth: 0,
+      head: 0,
+      expenseGet: 0,
+      evidence: 0,
+      page: 0,
+    };
+    const countQuery = (rawSqlText: string) => {
+      const text = rawSqlText.replace(/\s+/g, " ").trim();
+      if (text.includes("FROM funds f JOIN orgs o")) queryCounts.auth += 1;
+      else if (text.includes("FROM fund_events fe") && text.includes("visibility_tier"))
+        queryCounts.head += 1;
+      else if (text.includes("SELECT expense_data FROM expenses WHERE id"))
+        queryCounts.expenseGet += 1;
+      else if (text.includes("FROM evidence_records")) queryCounts.evidence += 1;
+      else queryCounts.page += 1;
+    };
+    const countedSql: Sql = new Proxy(sql, {
+      apply(target, thisArg, argArray) {
+        const [first] = argArray;
+        if (Array.isArray(first)) countQuery(first.join("?"));
+        return Reflect.apply(target, thisArg, argArray);
+      },
+      get(target, prop, receiver) {
+        if (prop === "unsafe") {
+          return new Proxy(target.unsafe, {
+            apply(unsafe, receiver, args) {
+              countQuery(args[0]);
+              return Reflect.apply(unsafe, receiver, args);
+            },
+          });
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+
+    const userId = uuidv7();
+    const fundId = uuidv7();
+    await sql`INSERT INTO users (id, phone, display_name) VALUES (${userId}, ${`+91${randomInt(1_000_000_000, 10_000_000_000)}`}, 'Spike Owner')`;
+    const fundStore = new PostgresFundStore(countedSql);
+    await fundStore.create(
+      fundId,
+      {
+        owner: userId,
+        fund: {
+          id: fundId,
+          name: "Postgres Spike Fund",
+          purpose: "Owner-only purpose",
+          targetPaise: "9000",
+          upiVpa: "spike@yenbank",
+          upiPayeeName: "Spike Committee",
+          visibility: "public",
+          version: 1,
+          createdAt: new Date().toISOString(),
+        },
+      },
+      userId,
+    );
+    const actor = await ensureFundPseudonym(sql, { userId, fundId });
+    const expenseStore = new PostgresExpenseStore(countedSql);
+    const expense = createDraftRequest({
+      fundId,
+      requesterId: pseudonymIdSchema.parse(actor),
+      amountPaise: paise(500),
+      description: "Private receipt description",
+      recipientRef: "vendor@bank",
+    });
+    await expenseStore.save(expense);
+    await sql`UPDATE expenses SET status = 'submitted', expense_data = ${JSON.stringify({ ...expense, status: "submitted" })}::jsonb WHERE id = ${expense.id}`;
+    const evidenceStore = new PostgresEvidenceStore(countedSql);
+    const storageAdapter = new MemoryStorageAdapter();
+    const billBytes = Buffer.from("proof-bytes");
+    await storageAdapter.putObject("spike-bill", billBytes, "application/pdf");
+    await evidenceStore.save({
+      evidenceId: uuidv7(),
+      fundId,
+      expenseId: expense.id,
+      fileSha256: createHash("sha256").update(billBytes).digest("hex"),
+      mimeType: "application/pdf",
+      fileSizeBytes: billBytes.length,
+      fileName: "bill.pdf",
+      objectKey: "spike-bill",
+      duplicateDetected: false,
+      isDuplicate: false,
+      vendorName: "Vendor Secret Name",
+      createdAt: new Date().toISOString(),
+      scan: { scannerName: "test", signatureVersion: "v1", result: "clean" },
+    });
+
+    const headStore = new PostgresPublicFundHeadStore(countedSql);
+    const head = await headStore.get(fundId);
+    if (!head) throw new Error("Missing public fund head");
+    const etag = eventHashEtag(fundId, head.latestEventHash, head.anchorStateHash);
+
+    const buildApp = (cache: PublicReadCache) =>
+      createApp({
+        principal: null,
+        policy: devPolicy,
+        fundStore,
+        expenseStore,
+        evidenceStore,
+        storageAdapter,
+        displayNameStore: new PostgresDisplayNameStore(countedSql),
+        alertStore: new PostgresAlertStore(countedSql),
+        publicReadCache: cache,
+        publicFundReadStore: new PostgresPublicFundReadStore(countedSql),
+        publicFundHead: headStore.get.bind(headStore),
+        logger: { log: () => undefined },
+        concurrencyLimit: 2000,
+        rateLimits: {
+          ip: { capacity: 10000, refillMs: 60_000 },
+          principal: { capacity: 10000, refillMs: 60_000 },
+        },
+      });
+
+    const resetCounts = () => {
+      queryCounts.auth = 0;
+      queryCounts.head = 0;
+      queryCounts.expenseGet = 0;
+      queryCounts.evidence = 0;
+      queryCounts.page = 0;
+    };
+
+    const concurrency = 1000;
+    const summaryUrl = `/v1/funds/${fundId}/public/summary`;
+
+    // 1. Cold conditional spike (empty cache, If-None-Match) -> 1 head, 0 auth, 0 page
+    resetCounts();
+    const conditionalApp = buildApp(new PublicReadCache({ clock: () => Date.now() }));
+    const cold304 = await Promise.all(
+      Array.from({ length: concurrency }, () =>
+        conditionalApp.request(summaryUrl, { headers: { "if-none-match": etag } }),
+      ),
+    );
+    expect(cold304.every((response) => response.status === 304)).toBe(true);
+    expect(queryCounts).toEqual({ auth: 0, head: 1, expenseGet: 0, evidence: 0, page: 0 });
+
+    // 2. Truly cold unconditional miss spike -> 1 auth, 1 head, 4 page queries
+    resetCounts();
+    const missCache = new PublicReadCache({ clock: () => Date.now() });
+    const missApp = buildApp(missCache);
+    const coldMiss = await Promise.all(
+      Array.from({ length: concurrency }, () => missApp.request(summaryUrl)),
+    );
+    expect(coldMiss.every((response) => response.status === 200)).toBe(true);
+    expect(queryCounts).toEqual({ auth: 1, head: 1, expenseGet: 0, evidence: 0, page: 4 });
+
+    // 3. Warm unconditional hit spike -> 1 coalesced auth check, 0 head, 0 page queries
+    resetCounts();
+    const warmHit = await Promise.all(
+      Array.from({ length: concurrency }, () => missApp.request(summaryUrl)),
+    );
+    expect(warmHit.every((response) => response.status === 200)).toBe(true);
+    expect(queryCounts).toEqual({ auth: 1, head: 0, expenseGet: 0, evidence: 0, page: 0 });
+
+    // 4. Warm conditional spike -> 0 queries
+    resetCounts();
+    const warm304 = await Promise.all(
+      Array.from({ length: concurrency }, () =>
+        missApp.request(summaryUrl, { headers: { "if-none-match": etag } }),
+      ),
+    );
+    expect(warm304.every((response) => response.status === 304)).toBe(true);
+    expect(queryCounts).toEqual({ auth: 0, head: 0, expenseGet: 0, evidence: 0, page: 0 });
+
+    // 5. Expense detail spike -> 0 evidence reads for anonymous viewers, 1 auth + 1 expenseGet
+    resetCounts();
+    const detailUrl = `/v1/funds/${fundId}/public/expenses/${expense.id}`;
+    const detailCold = await Promise.all(
+      Array.from({ length: concurrency }, () => missApp.request(detailUrl)),
+    );
+    expect(detailCold.every((response) => response.status === 200)).toBe(true);
+    expect(queryCounts).toEqual({ auth: 1, head: 0, expenseGet: 1, evidence: 0, page: 0 });
+
+    resetCounts();
+    const detailWarm = await Promise.all(
+      Array.from({ length: concurrency }, () => missApp.request(detailUrl)),
+    );
+    expect(detailWarm.every((response) => response.status === 200)).toBe(true);
+    expect(queryCounts).toEqual({ auth: 1, head: 0, expenseGet: 1, evidence: 0, page: 0 });
+
+    // 6. Expense proofs spike -> 1 evidence read on cold miss, 0 on warm hit
+    resetCounts();
+    const proofsUrl = `/v1/funds/${fundId}/public/expenses/${expense.id}/proofs`;
+    const proofsCold = await Promise.all(
+      Array.from({ length: concurrency }, () => missApp.request(proofsUrl)),
+    );
+    expect(proofsCold.every((response) => response.status === 200)).toBe(true);
+    expect(queryCounts).toEqual({ auth: 1, head: 0, expenseGet: 1, evidence: 1, page: 0 });
+
+    resetCounts();
+    const proofsWarm = await Promise.all(
+      Array.from({ length: concurrency }, () => missApp.request(proofsUrl)),
+    );
+    expect(proofsWarm.every((response) => response.status === 200)).toBe(true);
+    expect(queryCounts).toEqual({ auth: 1, head: 0, expenseGet: 1, evidence: 0, page: 0 });
+  });
+
+  it("enforces visibility tiers, multi-instance permission revocation, and private cache isolation in Postgres", async () => {
+    const ownerId = uuidv7();
+    const donorId = uuidv7();
+    const memberId = uuidv7();
+    const outsiderId = uuidv7();
+    for (const [id, name] of [
+      [ownerId, "Owner"],
+      [donorId, "Donor"],
+      [memberId, "Member"],
+      [outsiderId, "Outsider"],
+    ] as const) {
+      await sql`INSERT INTO users (id, phone, display_name) VALUES (${id}, ${`+91${randomInt(1_000_000_000, 10_000_000_000)}`}, ${name})`;
+    }
+
+    const storeOne = new PostgresFundStore(sql);
+    const storeTwo = new PostgresFundStore(sql);
+    const cacheOne = new PublicReadCache({ clock: () => Date.now() });
+    const cacheTwo = new PublicReadCache({ clock: () => Date.now() });
+    const headOne = new PostgresPublicFundHeadStore(sql);
+    const headTwo = new PostgresPublicFundHeadStore(sql);
+    const expenseStore = new PostgresExpenseStore(sql);
+    const evidenceStore = new PostgresEvidenceStore(sql);
+    const storageAdapter = new MemoryStorageAdapter();
+
+    const makeInstance = (
+      principal: { id: string; role?: "owner" | "donor" | "member" } | null,
+      cache: PublicReadCache,
+      fundStore: PostgresFundStore,
+      headStore: PostgresPublicFundHeadStore,
+    ) =>
+      createApp({
+        principal,
+        policy: devPolicy,
+        fundStore,
+        expenseStore,
+        evidenceStore,
+        storageAdapter,
+        displayNameStore: new PostgresDisplayNameStore(sql),
+        alertStore: new PostgresAlertStore(sql),
+        publicReadCache: cache,
+        publicFundReadStore: new PostgresPublicFundReadStore(sql),
+        publicFundHead: headStore.get.bind(headStore),
+        logger: { log: () => undefined },
+        rateLimits: {
+          ip: { capacity: 1000, refillMs: 60_000 },
+          principal: { capacity: 1000, refillMs: 60_000 },
+        },
+      });
+
+    const fundId = uuidv7();
+    await storeOne.create(
+      fundId,
+      {
+        owner: ownerId,
+        fund: {
+          id: fundId,
+          name: "Tiered Fund",
+          purpose: "Confidential owner purpose",
+          targetPaise: "9000",
+          upiVpa: "tiered@yenbank",
+          upiPayeeName: "Tiered Committee",
+          visibility: "public",
+          version: 1,
+          createdAt: new Date().toISOString(),
+        },
+      },
+      ownerId,
+    );
+    await storeOne.addMember({
+      fundId,
+      actorUserId: ownerId,
+      userId: memberId,
+      role: "member",
+      occurredAt: new Date().toISOString(),
+    });
+    const actor = await ensureFundPseudonym(sql, { userId: ownerId, fundId });
+    const draftExpense = createDraftRequest({
+      fundId,
+      requesterId: pseudonymIdSchema.parse(actor),
+      amountPaise: paise(400),
+      description: "Internal draft description",
+      recipientRef: "draft@bank",
+    });
+    const submittedExpense = createDraftRequest({
+      fundId,
+      requesterId: pseudonymIdSchema.parse(actor),
+      amountPaise: paise(800),
+      description: "Member-only description",
+      recipientRef: "vendor@bank",
+    });
+    await expenseStore.save(draftExpense);
+    await expenseStore.save(submittedExpense);
+    await sql`UPDATE expenses SET status = 'submitted', expense_data = ${JSON.stringify({ ...submittedExpense, status: "submitted" })}::jsonb WHERE id = ${submittedExpense.id}`;
+    const billBytes = Buffer.from("verified-bill-secret-bytes");
+    await storageAdapter.putObject("tiered-bill", billBytes, "application/pdf");
+    await evidenceStore.save({
+      evidenceId: uuidv7(),
+      fundId,
+      expenseId: submittedExpense.id,
+      fileSha256: createHash("sha256").update(billBytes).digest("hex"),
+      mimeType: "application/pdf",
+      fileSizeBytes: billBytes.length,
+      fileName: "bill.pdf",
+      objectKey: "tiered-bill",
+      duplicateDetected: false,
+      isDuplicate: false,
+      vendorName: "Donor-Visible Vendor",
+      createdAt: new Date().toISOString(),
+      scan: { scannerName: "test", signatureVersion: "v1", result: "clean" },
+    });
+
+    const anonOne = makeInstance(null, cacheOne, storeOne, headOne);
+    const anonTwo = makeInstance(null, cacheTwo, storeTwo, headTwo);
+    const ownerOne = makeInstance({ id: ownerId, role: "owner" }, cacheOne, storeOne, headOne);
+    const donorTwo = makeInstance({ id: donorId, role: "donor" }, cacheTwo, storeTwo, headTwo);
+    const memberTwo = makeInstance({ id: memberId, role: "member" }, cacheTwo, storeTwo, headTwo);
+    const outsiderTwo = makeInstance({ id: outsiderId }, cacheTwo, storeTwo, headTwo);
+
+    // Concurrent mixed anonymous + owner/member/outsider reads on public tier never poison the shared cache.
+    const [
+      anonSummary,
+      ownerSummary,
+      anonProofs,
+      memberProofs,
+      outsiderSummary,
+      spoofedDonorProofs,
+    ] = await Promise.all([
+      anonTwo.request(`/v1/funds/${fundId}/public/summary`),
+      ownerOne.request(`/v1/funds/${fundId}/public/summary`),
+      anonTwo.request(`/v1/funds/${fundId}/public/expenses/${submittedExpense.id}/proofs`),
+      memberTwo.request(`/v1/funds/${fundId}/public/expenses/${submittedExpense.id}/proofs`),
+      outsiderTwo.request(`/v1/funds/${fundId}/public/summary`),
+      donorTwo.request(`/v1/funds/${fundId}/public/expenses/${submittedExpense.id}/proofs`),
+    ]);
+    expect(anonSummary.status).toBe(200);
+    expect(anonSummary.headers.get("cache-control")).toBe(PUBLIC_READ_CACHE_CONTROL);
+    expect(await anonSummary.json()).toMatchObject({ purpose: null });
+
+    expect(ownerSummary.status).toBe(200);
+    expect(ownerSummary.headers.get("cache-control")).toBe(PRIVATE_READ_CACHE_CONTROL);
+    expect(ownerSummary.headers.get("etag")).toBeNull();
+    expect(await ownerSummary.json()).toMatchObject({ purpose: "Confidential owner purpose" });
+
+    expect(outsiderSummary.status).toBe(200);
+    expect(outsiderSummary.headers.get("cache-control")).toBe(PRIVATE_READ_CACHE_CONTROL);
+    expect(outsiderSummary.headers.get("etag")).toBeNull();
+
+    const anonProofsText = await anonProofs.text();
+    expect(anonProofsText).not.toContain(billBytes.toString("base64"));
+    // PostgresFundStore.rolesFor overrides any client principal role not backed by an active membership.
+    expect(await spoofedDonorProofs.text()).not.toContain(billBytes.toString("base64"));
+    expect(spoofedDonorProofs.headers.get("cache-control")).toBe(PRIVATE_READ_CACHE_CONTROL);
+    const memberProofsText = await memberProofs.text();
+    expect(memberProofsText).toContain(billBytes.toString("base64"));
+    expect(memberProofs.headers.get("cache-control")).toBe(PRIVATE_READ_CACHE_CONTROL);
+    expect(JSON.stringify(cacheTwo.read(fundId, "summary")?.body)).not.toContain(
+      "Confidential owner purpose",
+    );
+    expect(
+      JSON.stringify(cacheTwo.read(fundId, `expense-proofs:${submittedExpense.id}`)?.body),
+    ).not.toContain(billBytes.toString("base64"));
+
+    // Draft expenses remain hidden from anonymous and non-member callers on public funds, visible to members/owner.
+    expect(
+      (await anonTwo.request(`/v1/funds/${fundId}/public/expenses/${draftExpense.id}`)).status,
+    ).toBe(404);
+    expect(
+      (await donorTwo.request(`/v1/funds/${fundId}/public/expenses/${draftExpense.id}`)).status,
+    ).toBe(404);
+    expect(
+      (await memberTwo.request(`/v1/funds/${fundId}/public/expenses/${draftExpense.id}`)).status,
+    ).toBe(200);
+    expect(
+      (await ownerOne.request(`/v1/funds/${fundId}/public/expenses/${draftExpense.id}`)).status,
+    ).toBe(200);
+
+    const publicEtag = anonSummary.headers.get("etag") ?? "";
+    expect(cacheTwo.read(fundId, "summary")).toBeDefined();
+
+    // Downgrading public -> donors -> members on instance 1 immediately enforces each tier on instance 2
+    // and clears instance 2's stale public cache entry.
+    const toDonors = await ownerOne.request(`/v1/funds/${fundId}/visibility`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", "Idempotency-Key": "vis-donors" },
+      body: JSON.stringify({ visibility: "donors", expectedVersion: 2 }),
+    });
+    expect(toDonors.status).toBe(200);
+    expect(cacheOne.read(fundId, "summary")).toBeUndefined();
+    expect(cacheOne.read(fundId, FUND_HEAD_KIND)).toBeUndefined();
+
+    expect((await anonOne.request(`/v1/funds/${fundId}/public/summary`)).status).toBe(404);
+    expect(
+      (
+        await anonOne.request(`/v1/funds/${fundId}/public/summary`, {
+          headers: { "if-none-match": publicEtag },
+        })
+      ).status,
+    ).toBe(404);
+    expect((await anonTwo.request(`/v1/funds/${fundId}/public/summary`)).status).toBe(404);
+    expect(cacheTwo.read(fundId, "summary")).toBeUndefined();
+    expect(cacheTwo.read(fundId, FUND_HEAD_KIND)).toBeUndefined();
+    expect((await outsiderTwo.request(`/v1/funds/${fundId}/public/summary`)).status).toBe(404);
+    expect((await donorTwo.request(`/v1/funds/${fundId}/public/summary`)).status).toBe(404);
+    expect((await memberTwo.request(`/v1/funds/${fundId}/public/summary`)).status).toBe(200);
+
+    const toMembers = await ownerOne.request(`/v1/funds/${fundId}/visibility`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", "Idempotency-Key": "vis-members" },
+      body: JSON.stringify({ visibility: "members", expectedVersion: 3 }),
+    });
+    expect(toMembers.status).toBe(200);
+    expect((await donorTwo.request(`/v1/funds/${fundId}/public/summary`)).status).toBe(404);
+    expect((await memberTwo.request(`/v1/funds/${fundId}/public/summary`)).status).toBe(200);
+
+    // Revoking member on instance 1 immediately takes effect on instance 2.
+    await storeOne.removeMember({
+      fundId,
+      actorUserId: ownerId,
+      userId: memberId,
+      occurredAt: new Date().toISOString(),
+    });
+    expect((await memberTwo.request(`/v1/funds/${fundId}/public/summary`)).status).toBe(404);
+    expect(
+      (await memberTwo.request(`/v1/funds/${fundId}/public/expenses/${submittedExpense.id}`))
+        .status,
+    ).toBe(404);
+
+    // Downgrading to private keeps owner access private while anonymous and outsider get 404.
+    const toPrivate = await ownerOne.request(`/v1/funds/${fundId}/visibility`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", "Idempotency-Key": "vis-private" },
+      body: JSON.stringify({ visibility: "private", expectedVersion: 5 }),
+    });
+    expect(toPrivate.status).toBe(200);
+    expect((await anonTwo.request(`/v1/funds/${fundId}/public/summary`)).status).toBe(404);
+    expect((await outsiderTwo.request(`/v1/funds/${fundId}/public/summary`)).status).toBe(404);
+    const privateOwnerRead = await ownerOne.request(`/v1/funds/${fundId}/public/summary`);
+    expect(privateOwnerRead.status).toBe(200);
+    expect(privateOwnerRead.headers.get("cache-control")).toBe(PRIVATE_READ_CACHE_CONTROL);
   });
 });

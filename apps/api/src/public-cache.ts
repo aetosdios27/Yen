@@ -52,6 +52,7 @@ export class PublicReadCache {
     string,
     { result: Promise<CacheHit<unknown>>; revalidate: boolean }
   >();
+  readonly #publicReads = new Map<string, AbortController>();
   readonly #clock: () => number;
   readonly #freshMs: number;
   readonly #staleMs: number;
@@ -99,11 +100,29 @@ export class PublicReadCache {
     return entry;
   }
 
+  publicReadSignal(fundId: string): AbortSignal {
+    const current = this.#publicReads.get(fundId);
+    if (current) return current.signal;
+    if (this.#publicReads.size >= this.#maxEntries) {
+      const oldest = this.#publicReads.keys().next();
+      if (!oldest.done) {
+        this.#publicReads.get(oldest.value)?.abort();
+        this.#publicReads.delete(oldest.value);
+      }
+    }
+    const controller = new AbortController();
+    this.#publicReads.set(fundId, controller);
+    return controller.signal;
+  }
+
   invalidateFund(fundId: string): void {
+    this.#publicReads.get(fundId)?.abort();
+    this.#publicReads.delete(fundId);
     const prefix = `${fundId}${KEY_SEPARATOR}`;
     this.#deleteByPrefix(this.#entries, prefix);
     this.#deleteByPrefix(this.#inFlight, prefix);
   }
+
   /**
    * Returns a fresh entry, or reads the origin once for every concurrent caller.
    * When the origin fails inside the stale window the last good entry is served.
@@ -198,4 +217,18 @@ export const FUND_HEAD_KIND = "fund-head";
 export function matchesEtag(header: string | undefined, etag: string): boolean {
   if (header === undefined) return false;
   return header.trim() === etag || header.trim() === "*";
+}
+
+export function batchLookup<T>(load: (id: string) => Promise<T>) {
+  const queued = new Map<string, Promise<T>>();
+  return (id: string) => {
+    const existing = queued.get(id);
+    if (existing) return existing;
+    const pending = Promise.resolve().then(() => {
+      queued.delete(id);
+      return load(id);
+    });
+    queued.set(id, pending);
+    return pending;
+  };
 }
