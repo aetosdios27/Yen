@@ -2,12 +2,12 @@
   {
     "file": "apps/api/src/app.ts",
     "rule": "file-size",
-    "count": 2519
+    "count": 2370
   },
   {
     "file": "apps/api/src/app.ts",
     "rule": "function-size",
-    "count": 2271
+    "count": 2094
   },
   {
     "file": "apps/api/src/auth/index.ts",
@@ -351,18 +351,13 @@
   },
   {
     "file": "apps/web/src/components/evidence-upload.tsx",
-    "rule": "api-fetch",
-    "count": 1
-  },
-  {
-    "file": "apps/web/src/components/evidence-upload.tsx",
     "rule": "file-size",
-    "count": 386
+    "count": 371
   },
   {
     "file": "apps/web/src/components/evidence-upload.tsx",
     "rule": "function-size",
-    "count": 259
+    "count": 228
   },
   {
     "file": "apps/web/src/components/evidence-upload.tsx",

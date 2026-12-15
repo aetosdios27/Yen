@@ -1,7 +1,6 @@
-import crypto from "node:crypto";
 import { OpenAPIHono, type z } from "@hono/zod-openapi";
 import { type AlertRow, exportAuditBundle, normalizeWaitlistContact } from "@yen/db";
-import { type Event, parsePseudonymId, payloadSchemas } from "@yen/eventlog";
+import { type Event, parsePseudonymId } from "@yen/eventlog";
 import {
   BankTransactionMismatchError,
   createDraftRequest,
@@ -40,7 +39,6 @@ import {
   PRIVACY_NOTICE_VERSION,
   paise,
   parseFundId,
-  parseGstin,
   RECEIPT_DISCLAIMER_EN,
   RECEIPT_DISCLAIMER_HI,
   salt32,
@@ -67,7 +65,6 @@ import {
 import { registerOwnerInviteRoutes } from "./auth/invite-routes.js";
 import { getBuildInfo } from "./build-info.js";
 import {
-  ALLOWED_EVIDENCE_MIME_TYPES,
   acknowledgeAlertRoute,
   addMemberRoute,
   approveExpenseRoute,
@@ -151,6 +148,8 @@ import {
 import { registerDeviceSignatureRoutes } from "./device-signature/routes.js";
 import { DeviceSignatureFailure, DeviceSignatureService } from "./device-signature/service.js";
 import { ApiError, errorBody, errorStatus, ReadinessError, StoreError } from "./errors.js";
+import { authorizeEvidence, redactEvidence as redact } from "./evidence-access.js";
+import { storeValidatedEvidence } from "./evidence-upload.js";
 import {
   authorizeExpenseDecision,
   buildExpenseView,
@@ -180,7 +179,6 @@ import {
   requestTimeout,
   requireAuth,
 } from "./middleware.js";
-import { verifyMimeSignature } from "./mime-signature.js";
 import { registerObjectionRoutes } from "./objection-routes.js";
 import { registerPayeeRuleRoutes } from "./payee-rules/routes.js";
 import { normalizedPayee } from "./payee-rules/schema.js";
@@ -210,10 +208,7 @@ import { MemoryReceiptStore } from "./receipt-store.js";
 import { parseBankStatementCsv } from "./reconciliation/csv-parser.js";
 import { registerDebitReviewRoutes } from "./reconciliation/debit-review-routes.js";
 import { normalizePartnerWebhook } from "./reconciliation/partner-schema.js";
-import { buildOpaqueEvidenceKey, sanitizeEvidenceFilename } from "./storage.js";
-import type { AllowedEvidenceMimeType, StoredEvidence } from "./stores.js";
 import { withMoneyOperation, withSpan } from "./telemetry.js";
-import type { VirusScanResult } from "./virus-scanner.js";
 
 export { devPolicy } from "./policy.js";
 
@@ -2400,166 +2395,25 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
   });
 
   app.openapi(uploadEvidenceRoute, async (c) => {
+    const principal = c.get("principal");
+    if (!principal) throw new ApiError("unauthenticated");
     const fundParam = parseFundId(c.req.valid("param").fundId);
     if (!fundParam.ok) throw new ApiError("not_found");
     const fundEntry = await funds.get(fundParam.value);
     if (!fundEntry) throw new ApiError("not_found");
 
     const expenseId = c.req.valid("param").expenseId;
-    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(expenseId)) {
-      throw new ApiError("not_found");
-    }
+    await authorizeEvidence({ deps, principal, fund: fundEntry, expenseId, write: true });
 
-    const principal = authorizedExpense(c, "expense:add_evidence", {
-      kind: "expense",
+    const storedEvidence = await storeValidatedEvidence({
+      deps,
+      principal,
       fund: fundEntry,
       expenseId,
+      form: c.req.valid("form"),
+      actorFor,
     });
-    if (!(await deps.evidenceStore.expenseBelongsToFund(fundParam.value, expenseId))) {
-      throw new ApiError("not_found");
-    }
-
-    const form = c.req.valid("form");
-    const file = form.file;
-    if (!(file instanceof File)) {
-      throw new ApiError("validation_failed", [
-        { path: ["form", "file"], message: "Evidence file is required" },
-      ]);
-    }
-
-    if (!ALLOWED_EVIDENCE_MIME_TYPES.includes(file.type as AllowedEvidenceMimeType)) {
-      throw new ApiError("validation_failed", [
-        {
-          path: ["form", "file"],
-          message: `Unsupported MIME type: ${file.type}. Allowed MIME types: ${ALLOWED_EVIDENCE_MIME_TYPES.join(", ")}`,
-        },
-      ]);
-    }
-
-    if (file.size > MAX_EVIDENCE_FILE_SIZE_BYTES) {
-      throw new ApiError("payload_too_large");
-    }
-
-    let validatedGstin: string | undefined;
-    if (form.gstin && form.gstin.trim() !== "") {
-      const gstinResult = parseGstin(form.gstin);
-      if (!gstinResult.ok) {
-        throw new ApiError("validation_failed", [
-          { path: ["form", "gstin"], message: gstinResult.error },
-        ]);
-      }
-      validatedGstin = gstinResult.value;
-    }
-
-    if (form.invoiceDate && form.invoiceDate.trim() !== "") {
-      const dateVal = form.invoiceDate.trim();
-      const parsedDate = Date.parse(dateVal);
-      if (!Number.isFinite(parsedDate)) {
-        throw new ApiError("validation_failed", [
-          { path: ["form", "invoiceDate"], message: "Invalid invoice date" },
-        ]);
-      }
-    }
-
-    const arrayBuffer = await file.arrayBuffer();
-    const bytes = new Uint8Array(arrayBuffer);
-    if (bytes.length > MAX_EVIDENCE_FILE_SIZE_BYTES) {
-      throw new ApiError("payload_too_large");
-    }
-
-    // Binary signature / magic bytes check to prevent MIME spoofing
-    if (!verifyMimeSignature(bytes, file.type)) {
-      throw new ApiError("validation_failed", [
-        {
-          path: ["form", "file"],
-          message: "File binary signature does not match declared MIME type",
-        },
-      ]);
-    }
-
-    const evidenceId = deps.idGenerator();
-    const objectKey = buildOpaqueEvidenceKey(fundParam.value, expenseId, evidenceId);
-
-    let scanResult: VirusScanResult;
-    try {
-      scanResult = await withSpan("evidence.scan", () =>
-        deps.virusScanner.scan({ objectKey, data: bytes, mimeType: file.type }),
-      );
-    } catch {
-      throw new ApiError("overloaded", [
-        {
-          path: ["form", "file"],
-          message: "Upload quarantined because the malware scanner is unavailable",
-        },
-      ]);
-    }
-    if (scanResult.status === "infected") {
-      throw new ApiError("validation_failed", [
-        { path: ["form", "file"], message: `Malicious file rejected: ${scanResult.threatName}` },
-      ]);
-    }
-    if (scanResult.status === "quarantined") {
-      throw new ApiError("overloaded", [
-        {
-          path: ["form", "file"],
-          message: `Upload quarantined because it could not be scanned: ${scanResult.reason}`,
-        },
-      ]);
-    }
-
-    // Server-computed SHA-256 over original trusted bytes (never client claim)
-    const fileSha256 = crypto.createHash("sha256").update(bytes).digest("hex");
-
-    // The event hash commits to the exact original bytes stored here. Sanitizing these
-    // bytes would change the evidence identity, so originals remain the integrity artifact.
-    await deps.storageAdapter.putObject(objectKey, bytes, file.type);
-
-    const record: StoredEvidence = {
-      evidenceId,
-      fundId: fundParam.value,
-      expenseId,
-      fileSha256,
-      mimeType: file.type as AllowedEvidenceMimeType,
-      fileSizeBytes: bytes.length,
-      fileName: sanitizeEvidenceFilename(file.name),
-      objectKey,
-      duplicateDetected: false,
-      isDuplicate: false,
-      vendorName: form.vendorName?.trim() || undefined,
-      gstin: validatedGstin,
-      invoiceNumber: form.invoiceNumber?.trim() || undefined,
-      invoiceDate: form.invoiceDate?.trim() || undefined,
-      createdAt: new Date(deps.clock()).toISOString(),
-      scan: {
-        scannerName: scanResult.scannerName,
-        signatureVersion: scanResult.signatureVersion,
-        result: "clean",
-      },
-    };
-
-    // If an authenticated event log appender is available, atomically record expense.evidence_added
-    if (deps.eventAppender) {
-      const payload = payloadSchemas["expense.evidence_added"].parse({
-        expense_id: expenseId,
-        evidence_id: evidenceId,
-        content_sha256: fileSha256,
-      });
-      const actor = await actorFor(principal, fundParam.value);
-      await deps.eventAppender({
-        fundId: fundParam.value,
-        type: "expense.evidence_added",
-        version: 1,
-        actor,
-        occurredAt: record.createdAt,
-        payload,
-      });
-    }
-
-    const storedEvidence = await deps.evidenceStore.save(record);
-    return c.json(
-      deps.policy.redact(principal, { kind: "evidence", evidence: storedEvidence }),
-      201,
-    );
+    return c.json(redact(storedEvidence), 201);
   });
   app.openapi(getEvidenceRoute, async (c) => {
     const fundParam = parseFundId(c.req.valid("param").fundId);
@@ -2568,19 +2422,17 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
     if (!fundEntry) throw new ApiError("not_found");
 
     const expenseId = c.req.valid("param").expenseId;
-    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(expenseId)) {
-      throw new ApiError("not_found");
-    }
-
-    const principal = authorizedExpense(c, "expense:read_evidence", {
-      kind: "expense",
+    await authorizeEvidence({
+      deps,
+      principal: c.get("principal"),
       fund: fundEntry,
       expenseId,
+      write: false,
     });
 
     const evidence = await deps.evidenceStore.getByExpense(fundParam.value, expenseId);
     for (const item of evidence) await getVerifiedEvidenceObject(item, deps.storageAdapter);
-    return c.json(deps.policy.redact(principal, { kind: "evidence_list", evidence }), 200);
+    return c.json({ evidence: evidence.map((item) => redact(item)) }, 200);
   });
   app.openapi(downloadEvidenceRoute, async (c) => {
     const fundParam = parseFundId(c.req.valid("param").fundId);
@@ -2596,14 +2448,13 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
       throw new ApiError("not_found");
     }
 
-    authorizedExpense(c, "expense:read_evidence", {
-      kind: "expense",
+    await authorizeEvidence({
+      deps,
+      principal: c.get("principal"),
       fund: fundEntry,
       expenseId,
+      write: false,
     });
-    if (!(await deps.evidenceStore.expenseBelongsToFund(fundParam.value, expenseId))) {
-      throw new ApiError("not_found");
-    }
 
     const evidence = await deps.evidenceStore.getByExpense(fundParam.value, expenseId);
     const record = evidence.find((item) => item.evidenceId === evidenceId);
