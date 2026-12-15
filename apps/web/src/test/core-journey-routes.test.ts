@@ -200,7 +200,10 @@ vi.mock("../lib/expense-service", async () => {
   return {
     createExpenseRequest: vi.fn(async () => undefined),
     fetchExpenseEvidence: vi.fn(async () => []),
-    fetchExpenseItem: vi.fn(async () => treasurerData.pendingExpenses[0]),
+    fetchExpenseItem: vi.fn(async () => ({
+      ...treasurerData.pendingExpenses[0],
+      viewerPermissions: { canApprove: true, canReject: true },
+    })),
     fetchFundTreasurerData: vi.fn(async () => treasurerData),
     submitExpenseApproval: vi.fn(async () => treasurerData.pendingExpenses[0]),
     submitExpenseRejection: vi.fn(async () => treasurerData.pendingExpenses[0]),

@@ -2,12 +2,12 @@
   {
     "file": "apps/api/src/app.ts",
     "rule": "file-size",
-    "count": 2535
+    "count": 2519
   },
   {
     "file": "apps/api/src/app.ts",
     "rule": "function-size",
-    "count": 2297
+    "count": 2271
   },
   {
     "file": "apps/api/src/auth/index.ts",
@@ -27,7 +27,7 @@
   {
     "file": "apps/api/src/contract.ts",
     "rule": "file-size",
-    "count": 2469
+    "count": 2452
   },
   {
     "file": "apps/api/src/delivery-webhooks.ts",
@@ -122,12 +122,12 @@
   {
     "file": "apps/api/src/policy.ts",
     "rule": "file-size",
-    "count": 196
+    "count": 137
   },
   {
     "file": "apps/api/src/policy.ts",
     "rule": "function-size",
-    "count": 80
+    "count": 23
   },
   {
     "file": "apps/api/src/postgres-stores.ts",
@@ -222,12 +222,12 @@
   {
     "file": "apps/web/src/app/funds/[fundId]/approvals/[expenseId]/page.tsx",
     "rule": "file-size",
-    "count": 138
+    "count": 115
   },
   {
     "file": "apps/web/src/app/funds/[fundId]/approvals/[expenseId]/page.tsx",
     "rule": "function-size",
-    "count": 113
+    "count": 105
   },
   {
     "file": "apps/web/src/app/funds/[fundId]/approvals/[expenseId]/page.tsx",
@@ -522,7 +522,7 @@
   {
     "file": "apps/web/src/lib/expense-service.ts",
     "rule": "file-size",
-    "count": 9
+    "count": 8
   },
   {
     "file": "apps/web/src/lib/observability.ts",

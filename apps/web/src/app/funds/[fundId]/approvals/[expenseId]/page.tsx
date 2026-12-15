@@ -6,14 +6,10 @@ import { ApprovalDecisionBanner } from "../../../../../components/approval-decis
 import { ApprovalPinModal } from "../../../../../components/approval-pin-modal";
 import { Button } from "../../../../../components/button";
 import { ExpenseBankMatch } from "../../../../../components/expense-bank-match";
+import { ExpenseDecisionBar } from "../../../../../components/expense-decision-bar";
 import { ExpenseReceipts } from "../../../../../components/expense-receipts";
 import { ExpenseTimeline } from "../../../../../components/expense-timeline";
-import {
-  AlertTriangleIcon,
-  CheckCircleIcon,
-  ClockIcon,
-  XCircleIcon,
-} from "../../../../../components/icons";
+import { AlertTriangleIcon, ClockIcon } from "../../../../../components/icons";
 import { Money } from "../../../../../components/money";
 import { RejectionModal } from "../../../../../components/rejection-modal";
 import { StatusBadge } from "../../../../../components/status-badge";
@@ -121,11 +117,10 @@ export default function ApproverPage({ params }: ApproverPageProps) {
     });
   };
 
-  const isPending =
-    expense !== null &&
-    (expense.status === "draft" ||
-      expense.status === "submitted" ||
-      expense.status === "hold_reserved");
+  const canApprove =
+    expense?.status === "submitted" && expense.viewerPermissions?.canApprove === true;
+  const canReject =
+    expense?.status === "submitted" && expense.viewerPermissions?.canReject === true;
   const isSettled = expense?.status === "settled" || expense?.status === "approved";
   const isRejected = expense?.status === "rejected";
 
@@ -286,34 +281,16 @@ export default function ApproverPage({ params }: ApproverPageProps) {
           <ApprovalDecisionBanner status={expense.status} />
 
           {/* Decision Action Bar (Mobile thumb zone sticky / Desktop standard) */}
-          {isPending ? (
-            <div className="fixed bottom-0 left-0 right-0 z-40 border-t border-border bg-surface p-3.5 sm:static sm:z-auto sm:border-0 sm:bg-transparent sm:p-0">
-              <div className="mx-auto flex max-w-xl gap-3">
-                <Button
-                  type="button"
-                  variant="primary"
-                  onClick={() => setIsPinOpen(true)}
-                  className="flex-1"
-                >
-                  <CheckCircleIcon className="h-5 w-5 shrink-0" />
-                  <span>{t("approver.approveCta")}</span>
-                </Button>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  onClick={() => setIsRejectOpen(true)}
-                  className="flex-1"
-                >
-                  <XCircleIcon className="h-5 w-5 shrink-0" />
-                  <span>{t("approver.rejectCta")}</span>
-                </Button>
-              </div>
-            </div>
-          ) : null}
+          <ExpenseDecisionBar
+            canApprove={canApprove}
+            canReject={canReject}
+            onApprove={() => setIsPinOpen(true)}
+            onReject={() => setIsRejectOpen(true)}
+          />
 
           {/* PIN Verification Modal */}
           <ApprovalPinModal
-            isOpen={isPinOpen}
+            isOpen={canApprove && isPinOpen}
             onClose={() => setIsPinOpen(false)}
             onConfirm={handleApproveWithPin}
             amountPaise={expense.amountPaise}
@@ -325,7 +302,7 @@ export default function ApproverPage({ params }: ApproverPageProps) {
 
           {/* Rejection Reason Modal */}
           <RejectionModal
-            isOpen={isRejectOpen}
+            isOpen={canReject && isRejectOpen}
             onClose={() => setIsRejectOpen(false)}
             onConfirm={handleRejectWithReason}
             amountPaise={expense.amountPaise}

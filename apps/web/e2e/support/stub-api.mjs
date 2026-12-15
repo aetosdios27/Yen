@@ -171,7 +171,13 @@ const server = createServer((request, response) => {
     const id = path.split("/").pop();
     const expense = state.expenses.find((candidate) => candidate.id === id);
     return expense
-      ? json(response, 200, expense)
+      ? json(response, 200, {
+          ...expense,
+          viewerPermissions: {
+            canApprove: expense.status === "submitted",
+            canReject: expense.status === "submitted",
+          },
+        })
       : json(response, 404, { error: { code: "not_found" } });
   }
 

@@ -1936,6 +1936,12 @@ export interface components {
       evidenceId: string;
       contentSha256: string;
     };
+    ExpenseDetail: components["schemas"]["Expense"] & {
+      viewerPermissions: {
+        canApprove: boolean;
+        canReject: boolean;
+      };
+    };
     ExpenseApprovalResponse: {
       /** @enum {string} */
       status: "submitted" | "approved";
@@ -5922,7 +5928,7 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          "application/json": components["schemas"]["Expense"];
+          "application/json": components["schemas"]["ExpenseDetail"];
         };
       };
       /** @description Validation failed; details contain field paths */
