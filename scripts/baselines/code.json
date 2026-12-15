@@ -557,12 +557,12 @@
   {
     "file": "packages/db/src/dev-seed.ts",
     "rule": "file-size",
-    "count": 495
+    "count": 419
   },
   {
     "file": "packages/db/src/dev-seed.ts",
     "rule": "function-size",
-    "count": 341
+    "count": 327
   },
   {
     "file": "packages/db/src/events.ts",
