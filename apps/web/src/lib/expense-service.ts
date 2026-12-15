@@ -4,7 +4,8 @@ import type {
   ExpenseTimelineApproval,
   ExpenseTimelineStatus,
 } from "../components/expense-timeline";
-import { getApiBaseUrl, getApiClient } from "./api-client";
+import { getApiClient } from "./api-client";
+import { attachBill, type ExpenseAttempt, prepareDraft } from "./expense-attempt";
 import { fetchFundBalances } from "./fund-balances";
 
 export interface DashboardExpenseItem {
@@ -153,31 +154,6 @@ export interface ExpenseEvidenceItem {
   readonly fileSha256: string;
 }
 
-async function uploadExpenseBill(
-  fundId: string,
-  expenseId: string,
-  file: File,
-  vendorName: string,
-): Promise<void> {
-  const form = new FormData();
-  form.append("file", file);
-  form.append("vendorName", vendorName);
-  const res = await fetch(`${getApiBaseUrl()}/v1/funds/${fundId}/expenses/${expenseId}/evidence`, {
-    method: "POST",
-    headers: { "Idempotency-Key": crypto.randomUUID() },
-    body: form,
-    credentials: "include",
-  });
-  if (!res.ok) {
-    const body = (await res.json().catch(() => null)) as {
-      error?: { message?: string; details?: { message?: string }[] };
-    } | null;
-    throw new Error(
-      body?.error?.details?.[0]?.message ?? body?.error?.message ?? "Bill upload failed",
-    );
-  }
-}
-
 export async function fetchExpenseEvidence(
   fundId: string,
   expenseId: string,
@@ -185,20 +161,39 @@ export async function fetchExpenseEvidence(
   const res = await getApiClient().GET("/v1/funds/{fundId}/expenses/{expenseId}/evidence", {
     params: { path: { fundId, expenseId } },
   });
-  return res.data?.evidence ?? [];
+  if (!res.data) throw new Error("Unable to load receipts");
+  return res.data.evidence;
 }
 
 export async function createExpenseRequest(
   fundId: string,
   submission: ValidatedExpenseSubmission,
+  attempt: ExpenseAttempt = {},
 ): Promise<DashboardExpenseItem> {
+  const draft = prepareDraft(attempt, fundId, submission);
+  if (!draft.expenseId) draft.expenseId = await createDraft(fundId, submission, draft.createKey);
+  const path = { fundId, expenseId: draft.expenseId };
+  await attachBill(path, draft, submission);
+  const result = await getApiClient().POST("/v1/funds/{fundId}/expenses/{expenseId}/submit", {
+    params: { path, header: { "Idempotency-Key": draft.submitKey } },
+  });
+  if (!result.data)
+    throw new Error(result.error?.error?.message ?? "Failed to submit expense request");
+  return toDashboardExpenseItem(result.data);
+}
+
+async function createDraft(
+  fundId: string,
+  submission: ValidatedExpenseSubmission,
+  createKey: string,
+) {
   const client = getApiClient();
   const recipientRef = submission.payeeUpi || submission.payeeName;
 
   const createRes = await client.POST("/v1/funds/{fundId}/expenses", {
     params: {
       path: { fundId },
-      header: { "Idempotency-Key": crypto.randomUUID() },
+      header: { "Idempotency-Key": createKey },
     },
     body: {
       amountPaise: String(submission.amountPaise),
@@ -219,27 +214,7 @@ export async function createExpenseRequest(
     throw new Error(createRes.error?.error?.message ?? "Failed to create expense request");
   }
 
-  if (submission.receiptFile) {
-    await uploadExpenseBill(
-      fundId,
-      createRes.data.id,
-      submission.receiptFile,
-      submission.payeeName,
-    );
-  }
-
-  const submitRes = await client.POST("/v1/funds/{fundId}/expenses/{expenseId}/submit", {
-    params: {
-      path: { fundId, expenseId: createRes.data.id },
-      header: { "Idempotency-Key": crypto.randomUUID() },
-    },
-  });
-  if (submitRes.error || !submitRes.data) {
-    throw new Error(submitRes.error?.error?.message ?? "Failed to submit expense request");
-  }
-
-  const finalData = submitRes.data ?? createRes.data;
-  return toDashboardExpenseItem(finalData);
+  return createRes.data.id;
 }
 
 export async function fetchExpenseItem(

@@ -2,18 +2,18 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { use, useEffect, useState } from "react";
+import { use, useEffect, useRef, useState } from "react";
 import {
   ExpenseForm,
   type ValidatedExpenseSubmission,
 } from "../../../../../components/expense-form";
 import { useDocumentTitle, useI18n } from "../../../../../i18n";
+import type { ExpenseAttempt } from "../../../../../lib/expense-attempt";
 import {
   createExpenseRequest,
   type FundTreasurerData,
   fetchFundTreasurerData,
 } from "../../../../../lib/expense-service";
-
 import { useProductSession } from "../../../../../lib/product-session";
 
 export interface NewExpensePageProps {
@@ -41,9 +41,10 @@ export default function NewExpensePage({ params }: NewExpensePageProps) {
       .catch(() => {});
   }, [fundId, canCreate]);
 
+  const attempt = useRef<ExpenseAttempt>({});
   const handleSubmit = async (submission: ValidatedExpenseSubmission) => {
     if (!canCreate) return;
-    await createExpenseRequest(fundId, submission);
+    await createExpenseRequest(fundId, submission, attempt.current);
     router.push(`/funds/${fundId}/treasurer`);
   };
 

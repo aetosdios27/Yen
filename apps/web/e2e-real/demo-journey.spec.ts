@@ -292,3 +292,49 @@ test("a donation, an approved expense and its bank debit end up anchored and pub
     await shot(visitor, "07b-verify-page");
   });
 });
+
+test("retrying a failed bill upload submits one expense with one bill", async ({ browser }) => {
+  const page = await signIn(browser, TREASURER);
+  const purpose = `Sensor parts ${Date.now()}`;
+  const expenses = `/v1/funds/${FUND_ID}/expenses`;
+  const drafts: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && request.url().endsWith(expenses)) drafts.push(request.url());
+  });
+  let uploads = 0;
+  await page.route(`**${expenses}/*/evidence`, (route) => {
+    if (route.request().method() === "POST" && ++uploads === 1) return route.abort("failed");
+    return route.continue();
+  });
+  await page.goto(`/funds/${FUND_ID}/expenses/new`);
+  await page.getByLabel("Amount (₹)").fill("11");
+  await page.getByLabel("Payee name").fill("Robu Innovation Labs");
+  await page.getByLabel("Payee UPI VPA").fill("robu@ybl");
+  await page.getByLabel("Purpose").fill(purpose);
+  await page.getByLabel("Bill photo or PDF (optional)").setInputFiles({
+    name: "bill.png",
+    mimeType: "image/png",
+    buffer: Buffer.concat([readFileSync(BILL_PATH), Buffer.from(purpose)]),
+  });
+  await page.getByRole("button", { name: "Review expense" }).click();
+  const submit = page.getByRole("button", { name: "Submit expense" });
+  await submit.click();
+  await expect(page.getByRole("alert").filter({ hasText: "Bill upload failed" })).toBeVisible();
+  await submit.click();
+  await page.waitForURL(`**/funds/${FUND_ID}/treasurer`);
+  expect(drafts).toHaveLength(1);
+  expect(uploads).toBe(2);
+  const records = await getJson<{ description: string; id: string; status: string }[]>(
+    page.request,
+    expenses,
+  );
+  const matching = records.filter((item) => item.description === purpose);
+  expect(matching).toHaveLength(1);
+  expect(matching[0]?.status).toBe("submitted");
+  const bills = await getJson<{ evidence: { fileName: string }[] }>(
+    page.request,
+    `${expenses}/${matching[0]?.id}/evidence`,
+  );
+  expect(bills.evidence).toMatchObject([{ fileName: "bill.png" }]);
+  await page.context().close();
+});
