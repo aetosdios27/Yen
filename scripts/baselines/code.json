@@ -172,12 +172,12 @@
   {
     "file": "apps/api/src/server-bootstrap.ts",
     "rule": "file-size",
-    "count": 281
+    "count": 266
   },
   {
     "file": "apps/api/src/server-bootstrap.ts",
     "rule": "function-size",
-    "count": 233
+    "count": 224
   },
   {
     "file": "apps/api/src/stores-conformance.ts",

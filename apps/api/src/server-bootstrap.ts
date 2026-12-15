@@ -13,7 +13,7 @@ import {
 import { PostgresAlertStore } from "./alert-store.js";
 import { createApp } from "./app.js";
 import { createOtpDeliveryProvider, PostgresAuthStore } from "./auth/index.js";
-import { type CleanupScheduler, startCleanupScheduler } from "./cleanup-scheduler.js";
+import { type CleanupScheduler, startPostgresMaintenance } from "./cleanup-scheduler.js";
 import { createClientIpResolver, type TrustedProxyHeader } from "./client-ip.js";
 import { rateLimits } from "./config.js";
 import { createDatabaseReady } from "./database-ready.js";
@@ -323,25 +323,10 @@ export async function startServer(
       }
     : undefined;
 
-  // Memory stores reclaim expired entries themselves; only the shared Postgres tables grow.
-  const cleanup = postgresStores
-    ? startCleanupScheduler(
-        [
-          {
-            name: "idempotency_keys",
-            run: (now, limit) => postgresStores.idempotencyStore.sweep(now, limit),
-          },
-          {
-            name: "rate_limits",
-            run: (now, limit) => postgresStores.rateLimitStore.prune(now, limit),
-          },
-        ],
-        {
-          intervalMs: resolvedConfig.CLEANUP_INTERVAL_MS,
-          onFailure: (failure) => process.stderr.write(`${JSON.stringify(failure)}\n`),
-        },
-      )
-    : undefined;
+  const cleanup =
+    postgresStores && sql
+      ? startPostgresMaintenance(sql, postgresStores, resolvedConfig.CLEANUP_INTERVAL_MS)
+      : undefined;
 
   const deliveryProviders =
     resolvedConfig.DELIVERY_PROVIDER === "external"
