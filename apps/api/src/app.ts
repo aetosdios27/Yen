@@ -80,7 +80,6 @@ import {
   createSubscriptionRoute,
   donationDetailsRoute,
   downloadEvidenceRoute,
-  type expenseSchema,
   getEvidenceRoute,
   getExpenseRoute,
   getFundRoute,
@@ -152,6 +151,14 @@ import {
 import { registerDeviceSignatureRoutes } from "./device-signature/routes.js";
 import { DeviceSignatureFailure, DeviceSignatureService } from "./device-signature/service.js";
 import { ApiError, errorBody, errorStatus, ReadinessError, StoreError } from "./errors.js";
+import {
+  authorizeExpenseDecision,
+  buildExpenseView,
+  decisionDenial,
+  loadExpenseContext,
+  notifyDecisionExecuted,
+  verifyExpenseDecisionProofs,
+} from "./expense-decision.js";
 import { registerFundRoutes } from "./fund-routes.js";
 import { collectHealth, type HealthReport } from "./health.js";
 import { getVerifiedEvidenceObject } from "./integrity-job.js";
@@ -1352,34 +1359,7 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
       : { ...policy, objectionWindowHours: deps.objectionWindowSeconds / 3600 };
   };
 
-  const toExpenseView = (exp: ExpenseRequest): z.infer<typeof expenseSchema> => ({
-    id: exp.id,
-    fundId: exp.fundId,
-    requesterId: exp.requesterId,
-    amountPaise: String(exp.amountPaise),
-    category: exp.category ?? "Other",
-    description: exp.description,
-    recipientRef: exp.recipientRef,
-    payee: exp.payee ?? null,
-    fraudFlags: [...(exp.fraudFlags ?? [])],
-    fraudAcknowledgements: [...(exp.fraudAcknowledgements ?? [])],
-    status: exp.status,
-    holdId: exp.holdId,
-    approvalsCount: exp.approvals.length,
-    objectionWindowOpen:
-      exp.objectionEndsAt !== null && deps.clock() < Date.parse(exp.objectionEndsAt),
-    supersedesId: exp.supersedesId,
-    submittedAt: exp.submittedAt,
-    approvedAt: exp.approvedAt,
-    rejectedAt: exp.rejectedAt,
-    rejectionReason: exp.rejectionReason,
-    expiredAt: exp.expiredAt,
-    paidAt: exp.paidAt,
-    reconciledAt: exp.reconciledAt,
-    bankTransactionId: exp.bankTransactionId,
-    createdAt: exp.createdAt,
-    updatedAt: exp.updatedAt,
-  });
+  const toExpenseView = (exp: ExpenseRequest): ExpenseView => buildExpenseView(exp, deps.clock());
 
   const authorizedExpense = (
     c: Context<ApiEnv>,
@@ -1388,9 +1368,6 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
   ) => {
     const principal = c.get("principal");
     if (!principal) throw new ApiError("unauthenticated");
-    if (principal.assurance === "owner_vouched" && action === "expense:approve") {
-      throw new ApiError("forbidden");
-    }
     if (!deps.policy.can(principal, action, resource)) {
       throw new ApiError(action === "expense:read" ? "not_found" : "forbidden");
     }
@@ -1456,19 +1433,32 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
 
   app.openapi(getExpenseRoute, async (c) => {
     const { fundId, expenseId } = c.req.valid("param");
-    const fundIdResult = parseFundId(fundId);
-    if (!fundIdResult.ok) throw new ApiError("not_found");
-    const expense = await withSpan("db.expense.get", () => deps.expenseStore.get(expenseId));
-    if (!expense || expense.fundId !== fundIdResult.value) {
-      throw new ApiError("not_found");
-    }
-    const view = toExpenseView(expense);
-    const resource = {
-      kind: "expense",
-      expense: { owner: expense.requesterId, expense: view },
-    } as const;
+    const {
+      fundId: validFundId,
+      expense,
+      resource,
+    } = await loadExpenseContext({
+      fundId,
+      expenseId,
+      expenseStore: deps.expenseStore,
+      fundStore: funds,
+      fundPolicyFor,
+      toExpenseView,
+    });
     const principal = authorizedExpense(c, "expense:read", resource);
-    return c.json(redactExpense(principal, resource), 200);
+    const actorId = await actorFor(principal, validFundId);
+    const decision = { principal, expense, resource, actorId, policy: deps.policy };
+    c.header("Cache-Control", "private, no-store");
+    return c.json(
+      {
+        ...redactExpense(principal, resource),
+        viewerPermissions: {
+          canApprove: decisionDenial({ ...decision, action: "expense:approve" }) === null,
+          canReject: decisionDenial({ ...decision, action: "expense:reject" }) === null,
+        },
+      },
+      200,
+    );
   });
 
   app.openapi(listExpensesRoute, async (c) => {
@@ -1542,34 +1532,31 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
 
   app.openapi(approveExpenseRoute, async (c) => {
     const { fundId, expenseId } = c.req.valid("param");
-    const fundIdResult = parseFundId(fundId);
-    if (!fundIdResult.ok) throw new ApiError("not_found");
-    const expense = await withSpan("db.expense.get", () => deps.expenseStore.get(expenseId));
-    if (!expense || expense.fundId !== fundIdResult.value) {
-      throw new ApiError("not_found");
-    }
-    const view = toExpenseView(expense);
-    const resource = {
-      kind: "expense",
-      expense: { owner: expense.requesterId, expense: view },
-    } as const;
-    const principal = authorizedExpense(c, "expense:approve", resource);
-    const approverId = await actorFor(principal, fundIdResult.value);
-    if (expense.requesterId === approverId) {
-      throw new ApiError("forbidden");
-    }
-    if (expense.status !== "submitted") {
-      throw new ApiError("conflict");
-    }
+    const {
+      fundId: validFundId,
+      expense,
+      fundPolicy,
+      principal,
+      actorId: approverId,
+    } = await authorizeExpenseDecision({
+      fundId,
+      expenseId,
+      action: "expense:approve",
+      principal: c.get("principal"),
+      policy: deps.policy,
+      expenseStore: deps.expenseStore,
+      fundStore: funds,
+      fundPolicyFor,
+      actorFor,
+      toExpenseView,
+    });
     const input = c.req.valid("json");
     const now = new Date(deps.clock()).toISOString();
     const actionDetails = {
-      action: "expense:approve",
-      fundId: fundIdResult.value,
+      action: "expense:approve" as const,
+      fundId: validFundId,
       targetId: expenseId,
     };
-    // Fund policy (persisted, including the device-signature threshold) gates the approval.
-    const fundPolicy = await fundPolicyFor(fundIdResult.value);
     if (
       fundPolicy.requireDeviceSignatureAbove !== undefined &&
       fundPolicy.requireDeviceSignatureAbove !== null &&
@@ -1580,19 +1567,19 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
         { path: ["json", "deviceProof"], message: "This approval requires a device signature" },
       ]);
     }
-    await withSpan("pin.verify", () =>
-      deps.pinService.verifyAction(principal.id, actionDetails, {
-        pin: c.req.header("x-approval-pin") ?? input.pin,
-        approvalToken: c.req.header("x-approval-token") ?? input.approvalToken,
-      }),
-    );
-    const credentialIdHash = await consumeDeviceProof(
-      c,
-      principal.id,
+    const credentialIdHash = await verifyExpenseDecisionProofs({
+      context: c,
+      principalId: principal.id,
+      actorId: approverId,
+      expense,
       actionDetails,
-      input.deviceProof,
-      "/v1/funds/{fundId}/expenses/{expenseId}/approve",
-    );
+      route: "/v1/funds/{fundId}/expenses/{expenseId}/approve",
+      pin: input.pin,
+      approvalToken: input.approvalToken,
+      deviceProof: input.deviceProof,
+      pinService: deps.pinService,
+      consumeDeviceProof,
+    });
     const approval: SignedApproval = {
       approverId,
       passkeySignature: {
@@ -1606,7 +1593,7 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
       ...(credentialIdHash === null ? {} : { credentialIdHash }),
     };
     try {
-      const fraudPolicy = await deps.payeeProfileStore.getPolicy(fundIdResult.value);
+      const fraudPolicy = await deps.payeeProfileStore.getPolicy(validFundId);
       const res = await withMoneyOperation("approve", () =>
         withSpan("db.expense.atomic_approve", () =>
           deps.expenseStore.atomicApprove(
@@ -1620,15 +1607,11 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
           ),
         ),
       );
-      await withSpan("notification.enqueue", () =>
-        deps.pinNotificationService.notify({
-          kind: "approval_executed",
-          approverUserId: principal.id,
-          actionHash: computeActionHash(actionDetails),
-          recipientRoles: ["approver", "owner"],
-          actionSummary: actionDetails,
-        }),
-      );
+      await notifyDecisionExecuted({
+        pinNotificationService: deps.pinNotificationService,
+        approverUserId: principal.id,
+        actionDetails,
+      });
       const updatedView = toExpenseView(res.expense);
       return c.json(
         redactReceipt("fund:expense:approve", {
@@ -1652,42 +1635,45 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
 
   app.openapi(rejectExpenseRoute, async (c) => {
     const { fundId, expenseId } = c.req.valid("param");
-    const fundIdResult = parseFundId(fundId);
-    if (!fundIdResult.ok) throw new ApiError("not_found");
-    const expense = await withSpan("db.expense.get", () => deps.expenseStore.get(expenseId));
-    if (!expense || expense.fundId !== fundIdResult.value) {
-      throw new ApiError("not_found");
-    }
-    const view = toExpenseView(expense);
-    const resource = {
-      kind: "expense",
-      expense: { owner: expense.requesterId, expense: view },
-    } as const;
-    const principal = authorizedExpense(c, "expense:reject", resource);
-    if (expense.status !== "submitted") {
-      throw new ApiError("conflict");
-    }
+    const {
+      fundId: validFundId,
+      expense,
+      fundPolicy,
+      principal,
+      actorId,
+    } = await authorizeExpenseDecision({
+      fundId,
+      expenseId,
+      action: "expense:reject",
+      principal: c.get("principal"),
+      policy: deps.policy,
+      expenseStore: deps.expenseStore,
+      fundStore: funds,
+      fundPolicyFor,
+      actorFor,
+      toExpenseView,
+    });
     const input = c.req.valid("json");
     const now = new Date(deps.clock()).toISOString();
-    const actorId = await actorFor(principal, fundIdResult.value);
     const actionDetails = {
-      action: "expense:reject",
-      fundId: fundIdResult.value,
+      action: "expense:reject" as const,
+      fundId: validFundId,
       targetId: expenseId,
     };
-    await deps.pinService.verifyAction(principal.id, actionDetails, {
-      pin: c.req.header("x-approval-pin") ?? input.pin,
-      approvalToken: c.req.header("x-approval-token") ?? input.approvalToken,
-    });
-    await consumeDeviceProof(
-      c,
-      principal.id,
+    await verifyExpenseDecisionProofs({
+      context: c,
+      principalId: principal.id,
+      actorId,
+      expense,
       actionDetails,
-      input.deviceProof,
-      "/v1/funds/{fundId}/expenses/{expenseId}/reject",
-    );
+      route: "/v1/funds/{fundId}/expenses/{expenseId}/reject",
+      pin: input.pin,
+      approvalToken: input.approvalToken,
+      deviceProof: input.deviceProof,
+      pinService: deps.pinService,
+      consumeDeviceProof,
+    });
     const updated = rejectExpense(expense, input.reason, now);
-    const fundPolicy = await fundPolicyFor(fundIdResult.value);
     const persisted = await withMoneyOperation("pay", () =>
       deps.expenseStore.save(updated, {
         actorId,
@@ -1697,14 +1683,12 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
     );
     const finalExpense = persisted ?? updated;
     await runAlertHook(c, "/v1/funds/{fundId}/expenses/{expenseId}/reject", () =>
-      alertStore.onExpenseRejected(fundIdResult.value, new Date(deps.clock())),
+      alertStore.onExpenseRejected(validFundId, new Date(deps.clock())),
     );
-    await deps.pinNotificationService.notify({
-      kind: "approval_executed",
+    await notifyDecisionExecuted({
+      pinNotificationService: deps.pinNotificationService,
       approverUserId: principal.id,
-      actionHash: computeActionHash(actionDetails),
-      recipientRoles: ["approver", "owner"],
-      actionSummary: actionDetails,
+      actionDetails,
     });
     const updatedView = toExpenseView(finalExpense);
     return c.json(

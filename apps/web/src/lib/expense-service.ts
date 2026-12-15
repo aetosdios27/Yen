@@ -17,6 +17,7 @@ export interface DashboardExpenseItem {
   readonly purpose: string;
   readonly receiptRef?: string | undefined;
   readonly status: ExpenseTimelineStatus;
+  readonly viewerPermissions?: { canApprove: boolean; canReject: boolean };
   readonly requesterId: string;
   readonly requesterName: string;
   readonly createdAt: string;
@@ -59,6 +60,7 @@ export function toDashboardExpenseItem(exp: {
   paidAt?: string | null;
   createdAt?: string;
   updatedAt?: string;
+  viewerPermissions?: { canApprove: boolean; canReject: boolean };
   requesterId?: string;
   evidence?: readonly { evidenceId: string }[];
 }): DashboardExpenseItem {
@@ -99,8 +101,9 @@ export function toDashboardExpenseItem(exp: {
     payeeName,
     payeeUpi,
     purpose: exp.description ?? "",
-    receiptRef: exp.evidence?.[0]?.evidenceId ? exp.evidence[0].evidenceId : undefined,
+    receiptRef: exp.evidence?.[0]?.evidenceId,
     status,
+    ...(exp.viewerPermissions && { viewerPermissions: exp.viewerPermissions }),
     requesterId: exp.requesterId ?? "requester",
     requesterName: "Treasurer",
     createdAt: exp.createdAt ?? new Date().toISOString(),
@@ -225,11 +228,7 @@ export async function fetchExpenseItem(
   const res = await client.GET("/v1/funds/{fundId}/expenses/{expenseId}", {
     params: { path: { fundId, expenseId } },
   });
-  if (res.data) {
-    return toDashboardExpenseItem(res.data);
-  }
-
-  return null;
+  return res.data ? toDashboardExpenseItem(res.data) : null;
 }
 
 export async function submitExpenseApproval(

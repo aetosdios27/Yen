@@ -26,6 +26,7 @@ import { PostgresDonationPledgeStore } from "./donation-store.js";
 import { finalizeDueExpenses } from "./expense-finalizer.js";
 import { PostgresExpenseObjectionStore } from "./expense-objections.js";
 import { PostgresExpenseStore } from "./expense-store.js";
+import { PostgresFundStore } from "./fund-store.js";
 import {
   MemoryActionTokenStore,
   MemoryPinNotificationService,
@@ -1162,5 +1163,153 @@ databaseSuite("Postgres expense store", (sql, url) => {
         }
       }
     }
+  });
+
+  it("derives viewerPermissions and enforces 403/409 boundaries from real Postgres memberships", async () => {
+    const ownerId = uuidv7();
+    const treasurerId = uuidv7();
+    const memberId = uuidv7();
+    const auditorId = uuidv7();
+    const approver1Id = uuidv7();
+    const approver2Id = uuidv7();
+    const orgId = uuidv7();
+    const fundId = uuidv7();
+    for (const [id, name] of [
+      [ownerId, "Owner"],
+      [treasurerId, "Treasurer"],
+      [memberId, "Member"],
+      [auditorId, "Auditor"],
+      [approver1Id, "Approver One"],
+      [approver2Id, "Approver Two"],
+    ] as const) {
+      const phone = `+91${randomInt(1_000_000_000, 10_000_000_000)}`;
+      await sql`INSERT INTO users (id, phone, display_name) VALUES (${id}, ${phone}, ${name})`;
+    }
+    await sql`INSERT INTO orgs (id, name, legal_form, owner_id) VALUES (${orgId}, 'Perm Org', 'society', ${ownerId})`;
+    await sql`
+      INSERT INTO funds (id, org_id, title, visibility_tier, policy_json)
+      VALUES (${fundId}, ${orgId}, 'Perm Fund', 'members', ${JSON.stringify(QUORUM_TWO)}::jsonb)
+    `;
+    await sql`
+      INSERT INTO memberships (fund_id, user_id, role, status) VALUES
+      (${fundId}, ${ownerId}, 'owner', 'active'),
+      (${fundId}, ${treasurerId}, 'treasurer', 'active'),
+      (${fundId}, ${memberId}, 'member', 'active'),
+      (${fundId}, ${auditorId}, 'auditor', 'active'),
+      (${fundId}, ${approver1Id}, 'approver', 'active'),
+      (${fundId}, ${approver2Id}, 'approver', 'active')
+    `;
+    await sql.begin((tx) =>
+      recordDonation(tx, {
+        fundId,
+        amount: paise(100_000),
+        actorPseudonym: `psn_${uuidv7()}` as PseudonymId,
+      }),
+    );
+
+    const fundStore = new PostgresFundStore(sql);
+    const expenseStore = new PostgresExpenseStore(sql);
+    const pinStore = new MemoryPinStore();
+    const actionTokenStore = new MemoryActionTokenStore();
+    const pinService = new PinService({
+      pinStore,
+      actionTokenStore,
+      notificationService: new MemoryPinNotificationService(),
+      pinSecret: "postgres-viewer-perm-pin-secret-32-chars",
+      otpVerifier: null,
+    });
+    for (const userId of [ownerId, treasurerId, memberId, auditorId, approver1Id, approver2Id]) {
+      await pinService.setupPin(userId, "482915", { userId });
+    }
+    const appAs = (userId: string) =>
+      createApp({
+        principal: { id: userId },
+        policy: devPolicy,
+        fundStore,
+        expenseStore,
+        pinStore,
+        actionTokenStore,
+        pinService,
+        actorForUser: (uid, fid) =>
+          sql.begin((tx) => ensureFundPseudonym(tx, { userId: uid, fundId: fid })),
+        logger: { log: () => undefined },
+      });
+
+    const ownerApp = appAs(ownerId);
+    const createRes = await ownerApp.request(`/v1/funds/${fundId}/expenses`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "idempotency-key": "pg-perm-create" },
+      body: JSON.stringify({
+        amountPaise: "5000",
+        description: "Supplies",
+        recipientRef: "vendor@upi",
+        payee: { identity: { kind: "upi", vpa: "vendor@upi" }, name: "Vendor" },
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as { id: string };
+    const detailPath = `/v1/funds/${fundId}/expenses/${created.id}`;
+
+    const perms = async (userId: string) => {
+      const res = await appAs(userId).request(detailPath);
+      expect(res.status).toBe(200);
+      return (
+        (await res.json()) as { viewerPermissions: { canApprove: boolean; canReject: boolean } }
+      ).viewerPermissions;
+    };
+
+    // Draft: even eligible approver cannot approve or reject.
+    expect(await perms(approver1Id)).toEqual({ canApprove: false, canReject: false });
+
+    const submitRes = await ownerApp.request(`${detailPath}/submit`, {
+      method: "POST",
+      headers: { "idempotency-key": "pg-perm-submit" },
+    });
+    expect(submitRes.status).toBe(200);
+
+    // Submitted: member, auditor, treasurer, and requester (owner) have neither; approvers have both.
+    for (const userId of [memberId, auditorId, treasurerId, ownerId]) {
+      expect(await perms(userId)).toEqual({ canApprove: false, canReject: false });
+      const appAttempt = await appAs(userId).request(`${detailPath}/approve`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "idempotency-key": `pg-deny-app-${userId}` },
+        body: JSON.stringify({ pin: "482915" }),
+      });
+      expect(appAttempt.status).toBe(403);
+      const rejAttempt = await appAs(userId).request(`${detailPath}/reject`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "idempotency-key": `pg-deny-rej-${userId}` },
+        body: JSON.stringify({ reason: "policy", pin: "482915" }),
+      });
+      expect(rejAttempt.status).toBe(403);
+    }
+
+    expect(await perms(approver1Id)).toEqual({ canApprove: true, canReject: true });
+    expect(await perms(approver2Id)).toEqual({ canApprove: true, canReject: true });
+
+    // Approver 1 signs (1 of 2): loses permissions and gets 409 on retry; Approver 2 remains eligible.
+    const firstApp = await appAs(approver1Id).request(`${detailPath}/approve`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "idempotency-key": "pg-app-1" },
+      body: JSON.stringify({ pin: "482915" }),
+    });
+    expect(firstApp.status).toBe(200);
+    expect(await perms(approver1Id)).toEqual({ canApprove: false, canReject: false });
+    expect(await perms(approver2Id)).toEqual({ canApprove: true, canReject: true });
+    const dupApp = await appAs(approver1Id).request(`${detailPath}/approve`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "idempotency-key": "pg-app-1-dup" },
+      body: JSON.stringify({ pin: "482915" }),
+    });
+    expect(dupApp.status).toBe(409);
+
+    // Approver 2 signs (2 of 2): expense is approved and nobody retains decision permissions.
+    const secondApp = await appAs(approver2Id).request(`${detailPath}/approve`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "idempotency-key": "pg-app-2" },
+      body: JSON.stringify({ pin: "482915" }),
+    });
+    expect(secondApp.status).toBe(200);
+    expect(await perms(approver2Id)).toEqual({ canApprove: false, canReject: false });
   });
 });
