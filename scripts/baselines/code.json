@@ -222,12 +222,12 @@
   {
     "file": "apps/web/src/app/funds/[fundId]/approvals/[expenseId]/page.tsx",
     "rule": "file-size",
-    "count": 153
+    "count": 140
   },
   {
     "file": "apps/web/src/app/funds/[fundId]/approvals/[expenseId]/page.tsx",
     "rule": "function-size",
-    "count": 123
+    "count": 116
   },
   {
     "file": "apps/web/src/app/funds/[fundId]/approvals/[expenseId]/page.tsx",
@@ -372,12 +372,12 @@
   {
     "file": "apps/web/src/components/expense-form.tsx",
     "rule": "file-size",
-    "count": 168
+    "count": 166
   },
   {
     "file": "apps/web/src/components/expense-form.tsx",
     "rule": "function-size",
-    "count": 139
+    "count": 138
   },
   {
     "file": "apps/web/src/components/expense-timeline.tsx",
@@ -521,13 +521,8 @@
   },
   {
     "file": "apps/web/src/lib/expense-service.ts",
-    "rule": "api-fetch",
-    "count": 1
-  },
-  {
-    "file": "apps/web/src/lib/expense-service.ts",
     "rule": "file-size",
-    "count": 34
+    "count": 9
   },
   {
     "file": "apps/web/src/lib/observability.ts",

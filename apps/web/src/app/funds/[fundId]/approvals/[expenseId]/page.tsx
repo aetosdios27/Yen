@@ -6,6 +6,7 @@ import { ApprovalDecisionBanner } from "../../../../../components/approval-decis
 import { ApprovalPinModal } from "../../../../../components/approval-pin-modal";
 import { Button } from "../../../../../components/button";
 import { ExpenseBankMatch } from "../../../../../components/expense-bank-match";
+import { ExpenseReceipts } from "../../../../../components/expense-receipts";
 import { ExpenseTimeline } from "../../../../../components/expense-timeline";
 import {
   AlertTriangleIcon,
@@ -18,7 +19,6 @@ import { RejectionModal } from "../../../../../components/rejection-modal";
 import { StatusBadge } from "../../../../../components/status-badge";
 import { Toast } from "../../../../../components/toast";
 import { useDocumentTitle, useI18n } from "../../../../../i18n";
-import { getApiBaseUrl } from "../../../../../lib/api-client";
 import {
   type DashboardExpenseItem,
   type ExpenseEvidenceItem,
@@ -38,7 +38,7 @@ export default function ApproverPage({ params }: ApproverPageProps) {
 
   const [ids, setIds] = useState<{ fundId: string; expenseId: string } | null>(null);
   const [expense, setExpense] = useState<DashboardExpenseItem | null>(null);
-  const [evidence, setEvidence] = useState<readonly ExpenseEvidenceItem[]>([]);
+  const [evidence, setEvidence] = useState<readonly ExpenseEvidenceItem[] | null>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [isOffline, setIsOffline] = useState(false);
@@ -78,7 +78,7 @@ export default function ApproverPage({ params }: ApproverPageProps) {
     try {
       const [result, bills] = await Promise.all([
         fetchExpenseItem(fundId, expenseId),
-        fetchExpenseEvidence(fundId, expenseId).catch(() => []),
+        fetchExpenseEvidence(fundId, expenseId).catch(() => null),
       ]);
       if (!result) {
         setError("Expense not found");
@@ -251,24 +251,11 @@ export default function ApproverPage({ params }: ApproverPageProps) {
                   {t("approver.receipts")}
                 </dt>
                 <dd className="text-small text-ink">
-                  {evidence.length > 0 ? (
-                    <ul className="flex flex-col gap-1">
-                      {evidence.map((item) => (
-                        <li key={item.evidenceId}>
-                          <a
-                            href={`${getApiBaseUrl()}/v1/funds/${expense.fundId}/expenses/${expense.id}/evidence/${item.evidenceId}/download`}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1.5 font-medium text-primary underline-offset-4 hover:underline"
-                          >
-                            {item.fileName}
-                          </a>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <span className="text-ink-muted">{t("approver.noReceipts")}</span>
-                  )}
+                  <ExpenseReceipts
+                    evidence={evidence}
+                    expenseId={expense.id}
+                    fundId={expense.fundId}
+                  />
                 </dd>
               </div>
             </dl>
