@@ -3,18 +3,19 @@ import { trace } from "@opentelemetry/api";
 import { InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
 import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
 import { createSql, ensureFundPseudonym, getDisplayName, migrate, uuidv7 } from "@yen/db";
-import { eventLeafHash, hashHexSchema } from "@yen/eventlog";
+import { eventLeafHash, hashHexSchema, parsePseudonymId } from "@yen/eventlog";
 import {
   createDraftRequest,
   type PseudonymId,
   payExpense,
   recordDonation,
+  SYSTEM_ACTOR,
   submitExpense,
 } from "@yen/ledger";
 import { type Job, transactionalEnqueue, WorkerRuntime } from "@yen/queue";
 import { paise, salt32, toHex } from "@yen/shared";
 import { browserApiFetch } from "@yen/shared/browser-tracing";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { databaseSuite } from "../../../packages/db/src/test/database.js";
 import { initLedgerSchema } from "../../../packages/ledger/src/schema.js";
 import { waitFor } from "../../../packages/queue/src/test-utils.js";
@@ -22,6 +23,7 @@ import { createApp } from "./app.js";
 import { fundSchema } from "./contract.js";
 import { MemoryFundStore } from "./dependencies.js";
 import { PostgresDonationPledgeStore } from "./donation-store.js";
+import { finalizeDueExpenses } from "./expense-finalizer.js";
 import { PostgresExpenseObjectionStore } from "./expense-objections.js";
 import { PostgresExpenseStore } from "./expense-store.js";
 import {
@@ -146,6 +148,155 @@ databaseSuite("Postgres expense store", (sql, url) => {
     await expect(
       sql`UPDATE expense_approvals SET approved_at = ${now} WHERE expense_id = ${expense.id}`,
     ).rejects.toThrow("expense_approvals is append-only: UPDATE is forbidden");
+  });
+
+  async function earlyApprovals(count: number) {
+    const fundId = await fund();
+    await sql.begin((tx) =>
+      recordDonation(tx, { fundId, amount: paise(5000), actorPseudonym: SYSTEM_ACTOR }),
+    );
+    const store = new PostgresExpenseStore(sql);
+    const expense = draft(fundId);
+    const policy = { approvalQuorum: 2, objectionWindowHours: 48, autoExpireHours: 72 };
+    const start = Date.now() + 1000;
+    const submittedAt = new Date(start).toISOString();
+    await store.save(expense);
+    const submitted = await store.save(
+      { ...expense, status: "submitted", submittedAt },
+      { policy },
+    );
+    const approvedAt = new Date(start + 3600_000).toISOString();
+    for (let index = 0; index < count; index++) {
+      const result = await store.atomicApprove(
+        expense.id,
+        {
+          approverId: parsePseudonymId(`psn_${uuidv7()}`),
+          passkeySignature: {
+            credentialId: "pin",
+            signatureHex: "00",
+            clientDataJson: "{}",
+            authenticatorDataHex: "00",
+          },
+          approvedAt,
+        },
+        policy,
+        verified,
+        approvedAt,
+      );
+      expect(result.expense.status).toBe("submitted");
+    }
+    return { store, submitted, deadline: start + 48 * 3600_000 };
+  }
+
+  it("finalizes early quorum on the scheduled tick at 48 hours without another approval", async () => {
+    const { store, submitted, deadline } = await earlyApprovals(2);
+    const { startServer } = await import("./server-bootstrap.js");
+    vi.stubEnv("PORT", "3001");
+    const { env } = await import("./env.js").finally(() => vi.unstubAllEnvs());
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    try {
+      vi.setSystemTime(deadline - 1000);
+      const server = await startServer(
+        {
+          ...env,
+          NODE_ENV: "test",
+          PORT: 0,
+          DATABASE_URL: url,
+          PAYEE_FINGERPRINT_SALT: randomBytes(32).toString("hex"),
+          CLEANUP_INTERVAL_MS: 1000,
+        },
+        { registerSignals: false },
+      );
+      try {
+        await vi.advanceTimersByTimeAsync(1000);
+      } finally {
+        await server.lifecycle.shutdown();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await store.get(submitted.id)).toMatchObject({
+      status: "approved",
+      approvedAt: new Date(deadline).toISOString(),
+      holdId: submitted.holdId,
+    });
+    expect(await sql`SELECT status FROM konto_holds WHERE id = ${submitted.holdId}`).toEqual([
+      { status: "PENDING" },
+    ]);
+    expect(
+      await sql`SELECT actor, payload FROM fund_events WHERE fund_id = ${submitted.fundId} AND type = 'expense.approved'`,
+    ).toEqual([{ actor: SYSTEM_ACTOR, payload: { expense_id: submitted.id } }]);
+  });
+
+  it("respects the fund quorum, open objections and batch limit across concurrent retries", async () => {
+    const insufficient = await earlyApprovals(1);
+    const blocked = await earlyApprovals(2);
+    const [owner] = await sql<{ owner_id: string }[]>`
+      SELECT owner_id FROM funds JOIN orgs ON orgs.id = funds.org_id WHERE funds.id = ${blocked.submitted.fundId}
+    `;
+    if (!owner) throw new Error("Missing fund owner");
+    await new PostgresExpenseObjectionStore(sql).raise({
+      expenseId: blocked.submitted.id,
+      actorUserId: owner.owner_id,
+      reason: "Please verify the invoice",
+      idempotencyKey: "verify-invoice",
+      nowUtc: new Date(blocked.deadline - 1000).toISOString(),
+    });
+    const { store, submitted, deadline } = await earlyApprovals(2);
+    expect(await finalizeDueExpenses(sql, deadline - 1, 1)).toBe(0);
+    const attempts = await Promise.all([
+      finalizeDueExpenses(sql, deadline, 1),
+      finalizeDueExpenses(secondSql, deadline, 1),
+    ]);
+    expect(attempts.sort()).toEqual([0, 1]);
+    expect(await finalizeDueExpenses(sql, deadline, 1)).toBe(0);
+    expect((await store.get(insufficient.submitted.id))?.status).toBe("submitted");
+    expect((await store.get(blocked.submitted.id))?.status).toBe("submitted");
+    expect((await store.get(submitted.id))?.approvals).toHaveLength(2);
+    expect(
+      await sql`SELECT seq FROM fund_events WHERE fund_id = ${submitted.fundId} AND type = 'expense.approved'`,
+    ).toHaveLength(1);
+    await sql`UPDATE funds SET policy_json = '{"approval_quorum": 1}' WHERE id = ${insufficient.submitted.fundId}`;
+    expect(await finalizeDueExpenses(sql, deadline, 1)).toBe(1);
+    expect((await store.get(insufficient.submitted.id))?.status).toBe("approved");
+  });
+
+  it("rolls back the scheduled approval event on persistence failure and retries once", async () => {
+    const { store, submitted, deadline } = await earlyApprovals(2);
+    const other = await earlyApprovals(2);
+    await sql.unsafe(`
+      CREATE FUNCTION fail_finalization() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'injected finalization failure'; END; $$;
+      CREATE TRIGGER fail_finalization BEFORE UPDATE ON expenses
+      FOR EACH ROW WHEN (OLD.id = '${submitted.id}') EXECUTE FUNCTION fail_finalization();
+    `);
+    try {
+      await expect(finalizeDueExpenses(sql, other.deadline, 2)).rejects.toThrow(
+        "injected finalization failure",
+      );
+      expect((await store.get(other.submitted.id))?.status).toBe("approved");
+      expect((await store.get(submitted.id))?.status).toBe("submitted");
+      expect(
+        await sql`SELECT seq FROM fund_events WHERE fund_id = ${submitted.fundId} AND type = 'expense.approved'`,
+      ).toHaveLength(0);
+    } finally {
+      await sql.unsafe(
+        "DROP TRIGGER fail_finalization ON expenses; DROP FUNCTION fail_finalization()",
+      );
+    }
+    expect(await finalizeDueExpenses(sql, deadline, 1)).toBe(1);
+    expect(await finalizeDueExpenses(sql, deadline, 1)).toBe(0);
+  });
+
+  it("skips a locked expense and never approves after the ledger hold expires", async () => {
+    const { store, submitted, deadline } = await earlyApprovals(2);
+    await sql.begin(async (tx) => {
+      await tx`SELECT id FROM expenses WHERE id = ${submitted.id} FOR UPDATE`;
+      expect(await finalizeDueExpenses(secondSql, deadline, 1)).toBe(0);
+    });
+    expect(await finalizeDueExpenses(sql, deadline + 25 * 3600_000, 1)).toBe(0);
+    expect((await store.get(submitted.id))?.status).toBe("submitted");
+    expect(await finalizeDueExpenses(sql, deadline, 1)).toBe(1);
   });
 
   it("serializes objections against approval and resolves uphold/dismiss outcomes", async () => {
