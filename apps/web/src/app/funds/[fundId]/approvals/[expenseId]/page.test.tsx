@@ -6,6 +6,7 @@ import { LocaleProvider } from "../../../../../i18n";
 import * as apiClientModule from "../../../../../lib/api-client";
 import { getApiBaseUrl } from "../../../../../lib/api-client";
 import * as expenseService from "../../../../../lib/expense-service";
+import { formatDate, formatTime } from "../../../../../lib/format";
 import ApproverPage from "./page";
 
 describe("ApproverPage", () => {
@@ -278,4 +279,50 @@ describe("ApproverPage", () => {
       expect(screen.getByText("Ramesh Hardware")).toBeTruthy();
     });
   });
+
+  it.each(["en", "hi"] as const)(
+    "formats Requested by and timeline ISO timestamps via src/lib/format in %s",
+    async (locale) => {
+      const createdIso = "2026-11-15T13:42:00Z";
+      const approvedIso = "2026-11-15T14:15:00Z";
+      vi.spyOn(expenseService, "fetchExpenseItem").mockResolvedValueOnce({
+        id: "exp-iso",
+        fundId: "demo-fund",
+        amountPaise: paise(45000),
+        payeeName: "Ramesh Hardware",
+        payeeUpi: "ramesh@upi",
+        purpose: "Pump repair",
+        status: "submitted",
+        requesterId: "usr-1",
+        requesterName: "Treasurer",
+        createdAt: createdIso,
+        submittedAt: createdIso,
+        approvals: [{ approverId: "appr-1", approverName: "Asha Rao", approvedAt: approvedIso }],
+        requiredQuorum: 2,
+      });
+
+      render(
+        <LocaleProvider initialLocale={locale}>
+          <ApproverPage params={Promise.resolve({ fundId: "demo-fund", expenseId: "exp-iso" })} />
+        </LocaleProvider>,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText("Ramesh Hardware")).toBeTruthy();
+      });
+
+      const formattedCreated = `${formatDate(createdIso, { locale })}, ${formatTime(createdIso, { locale })}`;
+      const formattedApproved = `${formatDate(approvedIso, { locale })}, ${formatTime(approvedIso, { locale })}`;
+      expect(screen.queryByText(new RegExp(createdIso))).toBeNull();
+      expect(screen.queryByText(new RegExp(approvedIso))).toBeNull();
+      expect(
+        screen.getByText(
+          (_, node) =>
+            node?.tagName === "DD" && node.textContent === `Treasurer (${formattedCreated})`,
+        ),
+      ).toBeTruthy();
+      expect(screen.getAllByText(formattedCreated).length).toBeGreaterThanOrEqual(2);
+      expect(screen.getByText(formattedApproved)).toBeTruthy();
+    },
+  );
 });

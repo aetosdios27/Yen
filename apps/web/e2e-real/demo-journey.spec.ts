@@ -281,7 +281,7 @@ test("a donation, an approved expense and its bank debit end up anchored and pub
     ).toBeVisible();
     await shot(visitor, "07a-public-fund-page");
 
-    const spend = visitor.locator("li", { hasText: "An expense was marked reconciled." }).last();
+    const spend = visitor.locator("li", { hasText: "Expense confirmed by bank statement" }).last();
     await spend.getByRole("link", { name: "Check this record" }).click();
     await expect(visitor).toHaveURL(/\/verify\?/);
     await expect(visitor.getByTestId("simulated-chain-notice")).toHaveText(
