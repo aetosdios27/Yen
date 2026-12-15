@@ -27,13 +27,14 @@ import {
   submitExpenseApproval,
   submitExpenseRejection,
 } from "../../../../../lib/expense-service";
+import { formatTimestamp } from "../../../../../lib/format";
 
 export interface ApproverPageProps {
   params: Promise<{ fundId: string; expenseId: string }>;
 }
 
 export default function ApproverPage({ params }: ApproverPageProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   useDocumentTitle("approver.title", "approver.fastDecisionNotice");
 
   const [ids, setIds] = useState<{ fundId: string; expenseId: string } | null>(null);
@@ -58,14 +59,11 @@ export default function ApproverPage({ params }: ApproverPageProps) {
   useEffect(() => {
     const handleOnline = () => setIsOffline(false);
     const handleOffline = () => setIsOffline(true);
-
     window.addEventListener("online", handleOnline);
     window.addEventListener("offline", handleOffline);
-
     if (typeof navigator !== "undefined" && !navigator.onLine) {
       setIsOffline(true);
     }
-
     return () => {
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
@@ -226,26 +224,26 @@ export default function ApproverPage({ params }: ApproverPageProps) {
                 <dt className="text-small font-semibold text-ink-muted">{t("approver.payee")}</dt>
                 <dd className="text-body font-bold text-ink">{expense.payeeName}</dd>
               </div>
-
               <div>
                 <dt className="text-small font-semibold text-ink-muted">{t("approver.upiVpa")}</dt>
                 <dd className="font-mono text-body font-medium text-ink">{expense.payeeUpi}</dd>
               </div>
-
               <div className="sm:col-span-2">
                 <dt className="text-small font-semibold text-ink-muted">{t("approver.purpose")}</dt>
                 <dd className="text-body text-ink">{expense.purpose}</dd>
               </div>
-
               <div>
                 <dt className="text-small font-semibold text-ink-muted">
                   {t("approver.requestedBy")}
                 </dt>
                 <dd className="text-small font-medium text-ink">
-                  {expense.requesterName} ({expense.createdAt})
+                  {expense.requesterName} (
+                  <time dateTime={expense.createdAt}>
+                    {formatTimestamp(expense.createdAt, { locale })}
+                  </time>
+                  )
                 </dd>
               </div>
-
               <div>
                 <dt className="text-small font-semibold text-ink-muted">
                   {t("approver.receipts")}
