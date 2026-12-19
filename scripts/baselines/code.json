@@ -300,31 +300,6 @@
     "count": 1
   },
   {
-    "file": "apps/web/src/app/verify/page.tsx",
-    "rule": "api-fetch",
-    "count": 1
-  },
-  {
-    "file": "apps/web/src/app/verify/page.tsx",
-    "rule": "effect-fetch",
-    "count": 1
-  },
-  {
-    "file": "apps/web/src/app/verify/page.tsx",
-    "rule": "file-size",
-    "count": 431
-  },
-  {
-    "file": "apps/web/src/app/verify/page.tsx",
-    "rule": "function-size",
-    "count": 184
-  },
-  {
-    "file": "apps/web/src/app/verify/page.tsx",
-    "rule": "jsx-literal",
-    "count": 2
-  },
-  {
     "file": "apps/web/src/components/approval-pin-modal.tsx",
     "rule": "file-size",
     "count": 3

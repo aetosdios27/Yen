@@ -757,7 +757,7 @@ export const hi: Messages = {
     subtitle: "किसी भी भुगतान या रसीद की उसकी स्थायी डिजिटल मुहर से जांच करें।",
     enterRecordIdLabel: "रिकॉर्ड पहचानकर्ता",
     enterRecordIdPlaceholder: "उदा. 00000000-0000-4000-8000-000000000020",
-    fundIdLabel: "फंड पहचानकर्ता (वैकल्पिक)",
+    fundIdLabel: "फंड पहचानकर्ता",
     fundIdPlaceholder: "उदा. 00000000-0000-4000-8000-000000000010",
     verifyButton: "रिकॉर्ड जांचें",
     checking: "रिकॉर्ड प्रमाण की जांच हो रही है…",
@@ -819,5 +819,9 @@ export const hi: Messages = {
     checkMerkleInclusion: "समावेशन प्रमाण",
     checkBatchRanges: "मुहर बैच",
     checkAnchorReference: "रजिस्ट्री संदर्भ",
+    checkAnotherTitle: "दूसरा रिकॉर्ड जांचें",
+    errorNotFound: "इस फंड के सार्वजनिक खाते में यह रिकॉर्ड नहीं मिला। दोनों पहचानकर्ता जांचें।",
+    errorFailed: "अभी यह रिकॉर्ड जांचा नहीं जा सका। थोड़ी देर बाद फिर कोशिश करें।",
+    errorBundleUnreadable: "यह फ़ाइल पढ़ने योग्य ऑडिट बंडल नहीं है। Yen से निर्यात की गई JSON फ़ाइल चुनें।",
   },
 };

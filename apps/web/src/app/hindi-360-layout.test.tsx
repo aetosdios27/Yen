@@ -244,7 +244,7 @@ describe("360 px Hindi layout and reflow guard", () => {
 
   it("keeps the verify screen inside 360 px with reflow-clean Hindi text", async () => {
     const { default: VerifyPage } = await import("./verify/page");
-    const container = renderHindi(<VerifyPage />);
+    const container = renderHindi(await VerifyPage({}));
     expect(layoutViolations(container)).toEqual([]);
     expect(tapTargetViolations(container)).toEqual([]);
   });

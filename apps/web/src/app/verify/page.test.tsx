@@ -11,17 +11,14 @@ import {
   toHex,
 } from "@yen/shared";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { VerifyClient } from "../../components/verify/verify-client";
 import { LocaleProvider } from "../../i18n";
 import { en } from "../../i18n/messages/en";
 import { hi } from "../../i18n/messages/hi";
 import type { RecordProofData } from "../../lib/verifier";
 import VerifyPage from "./page";
 
-let mockSearchParams = new URLSearchParams();
-vi.mock("next/navigation", () => ({
-  useSearchParams: () => mockSearchParams,
-  usePathname: () => "/verify",
-}));
+const NO_QUERY = { recordId: "", fundId: "" };
 
 async function createFixtureData(): Promise<{
   validProof: RecordProofData;
@@ -191,14 +188,13 @@ function mockValidProofFetch(validProof: RecordProofData, bundle: AuditBundle) {
 
 describe("VerifyPage Component (page.tsx)", () => {
   beforeEach(() => {
-    mockSearchParams = new URLSearchParams();
     vi.clearAllMocks();
   });
 
   it("renders page header, input form, and bundle drop zone", () => {
     render(
       <LocaleProvider initialLocale="en">
-        <VerifyPage />
+        <VerifyClient query={NO_QUERY} />
       </LocaleProvider>,
     );
 
@@ -216,7 +212,7 @@ describe("VerifyPage Component (page.tsx)", () => {
 
     render(
       <LocaleProvider initialLocale="en">
-        <VerifyPage />
+        <VerifyClient query={NO_QUERY} />
       </LocaleProvider>,
     );
 
@@ -242,7 +238,7 @@ describe("VerifyPage Component (page.tsx)", () => {
 
     render(
       <LocaleProvider initialLocale="hi">
-        <VerifyPage />
+        <VerifyClient query={NO_QUERY} />
       </LocaleProvider>,
     );
 
@@ -265,25 +261,22 @@ describe("VerifyPage Component (page.tsx)", () => {
     expect(headlines.some((node) => node.textContent?.includes("को लिखा गया था"))).toBe(true);
   }, 20_000);
 
-  it("auto-verifies when recordId and fundId are present in URL search parameters", async () => {
+  it("loads the proof for a shared link on the server and re-checks it in the browser", async () => {
     const { validProof, bundle } = await createFixtureData();
-    mockSearchParams = new URLSearchParams({
-      recordId: validProof.recordId,
-      fundId: validProof.fundId,
-    });
     mockValidProofFetch(validProof, bundle);
+    const page = await VerifyPage({
+      searchParams: Promise.resolve({ recordId: validProof.recordId, fundId: validProof.fundId }),
+    });
 
-    render(
-      <LocaleProvider initialLocale="en">
-        <VerifyPage />
-      </LocaleProvider>,
-    );
+    render(<LocaleProvider initialLocale="en">{page}</LocaleProvider>);
 
     await waitFor(() => {
       expect(screen.getByText(en.verify.outcomeVerified)).toBeDefined();
     });
-
     expect(screen.getByText("₹85,000.00")).toBeDefined();
+    const verdict = screen.getByRole("heading", { level: 2, name: /has not been changed/ });
+    const form = screen.getByRole("heading", { level: 2, name: en.verify.checkAnotherTitle });
+    expect(verdict.compareDocumentPosition(form) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   }, 20_000);
 
   it("detects tampered record and renders failure banner in red", async () => {
@@ -304,7 +297,7 @@ describe("VerifyPage Component (page.tsx)", () => {
 
     render(
       <LocaleProvider initialLocale="en">
-        <VerifyPage />
+        <VerifyClient query={NO_QUERY} />
       </LocaleProvider>,
     );
 
@@ -313,6 +306,7 @@ describe("VerifyPage Component (page.tsx)", () => {
     const submitBtn = screen.getByRole("button", { name: en.verify.verifyButton });
 
     await user.type(recordInput, tamperedProof.recordId);
+    await user.type(screen.getByLabelText(en.verify.fundIdLabel), tamperedProof.fundId);
     await user.click(submitBtn);
 
     await waitFor(() => {
@@ -340,7 +334,7 @@ describe("VerifyPage Component (page.tsx)", () => {
 
     render(
       <LocaleProvider initialLocale="en">
-        <VerifyPage />
+        <VerifyClient query={NO_QUERY} />
       </LocaleProvider>,
     );
 
@@ -349,6 +343,7 @@ describe("VerifyPage Component (page.tsx)", () => {
     const submitBtn = screen.getByRole("button", { name: en.verify.verifyButton });
 
     await user.type(recordInput, pendingProof.recordId);
+    await user.type(screen.getByLabelText(en.verify.fundIdLabel), pendingProof.fundId);
     await user.click(submitBtn);
 
     await waitFor(() => {
@@ -367,7 +362,7 @@ describe("VerifyPage Component (page.tsx)", () => {
 
     render(
       <LocaleProvider initialLocale="en">
-        <VerifyPage />
+        <VerifyClient query={NO_QUERY} />
       </LocaleProvider>,
     );
 
@@ -394,10 +389,11 @@ describe("VerifyPage Component (page.tsx)", () => {
     mockValidProofFetch(validProof, bundle);
     const publicRender = render(
       <LocaleProvider initialLocale="en">
-        <VerifyPage />
+        <VerifyClient query={NO_QUERY} />
       </LocaleProvider>,
     );
     await user.type(screen.getByLabelText(en.verify.enterRecordIdLabel), validProof.recordId);
+    await user.type(screen.getByLabelText(en.verify.fundIdLabel), validProof.fundId);
     await user.click(screen.getByRole("button", { name: en.verify.verifyButton }));
     await waitFor(() => expect(screen.getByText(en.verify.outcomeVerified)).toBeDefined());
     expect(screen.queryByTestId("simulated-chain-notice")).toBeNull();
@@ -414,10 +410,11 @@ describe("VerifyPage Component (page.tsx)", () => {
     mockValidProofFetch(local, bundle);
     render(
       <LocaleProvider initialLocale="en">
-        <VerifyPage />
+        <VerifyClient query={NO_QUERY} />
       </LocaleProvider>,
     );
     await user.type(screen.getByLabelText(en.verify.enterRecordIdLabel), local.recordId);
+    await user.type(screen.getByLabelText(en.verify.fundIdLabel), local.fundId);
     await user.click(screen.getByRole("button", { name: en.verify.verifyButton }));
     await waitFor(() =>
       expect(screen.getByTestId("simulated-chain-notice").textContent).toBe(
@@ -435,7 +432,7 @@ describe("VerifyPage Component (page.tsx)", () => {
 
     render(
       <LocaleProvider initialLocale="en">
-        <VerifyPage />
+        <VerifyClient query={NO_QUERY} />
       </LocaleProvider>,
     );
 
@@ -444,6 +441,7 @@ describe("VerifyPage Component (page.tsx)", () => {
     const submitBtn = screen.getByRole("button", { name: en.verify.verifyButton });
 
     await user.type(recordInput, validProof.recordId);
+    await user.type(screen.getByLabelText(en.verify.fundIdLabel), validProof.fundId);
     await user.click(submitBtn);
 
     await waitFor(() => {
@@ -481,7 +479,7 @@ describe("VerifyPage Component (page.tsx)", () => {
 
     render(
       <LocaleProvider initialLocale="en">
-        <VerifyPage />
+        <VerifyClient query={NO_QUERY} />
       </LocaleProvider>,
     );
 
@@ -490,10 +488,57 @@ describe("VerifyPage Component (page.tsx)", () => {
     const submitBtn = screen.getByRole("button", { name: en.verify.verifyButton });
 
     await user.type(recordInput, validProof.recordId);
+    await user.type(screen.getByLabelText(en.verify.fundIdLabel), validProof.fundId);
     await user.click(submitBtn);
 
     await waitFor(() => {
       expect(screen.getByText(en.verify.outcomeSkipped)).toBeDefined();
     });
   }, 20_000);
+
+  it("keeps technical details and the raw event folded away until opened", async () => {
+    const { validProof, bundle } = await createFixtureData();
+    mockValidProofFetch(validProof, bundle);
+    render(
+      <LocaleProvider initialLocale="en">
+        <VerifyClient query={{ recordId: validProof.recordId, fundId: validProof.fundId }} />
+      </LocaleProvider>,
+    );
+
+    await userEvent.setup().click(screen.getByRole("button", { name: en.verify.verifyButton }));
+    await waitFor(() => expect(screen.getByText(en.verify.outcomeVerified)).toBeDefined());
+
+    const technical = screen.getByText(en.verify.technicalInspectionTitle).closest("details");
+    const raw = screen.getByText(en.verify.rawEventLabel).closest("details");
+    expect(technical?.open).toBe(false);
+    expect(raw?.open).toBe(false);
+    expect(raw && technical?.contains(raw)).toBe(true);
+  }, 20_000);
+
+  it("says in the reader's language when a record is not in the fund", async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(new Response("{}", { status: 404 }));
+    render(
+      <LocaleProvider initialLocale="hi">
+        <VerifyClient query={{ recordId: "missing", fundId: "fund" }} />
+      </LocaleProvider>,
+    );
+
+    await userEvent.setup().click(screen.getByRole("button", { name: hi.verify.verifyButton }));
+
+    expect((await screen.findByRole("alert")).textContent).toBe(hi.verify.errorNotFound);
+  });
+
+  it("explains an unreadable audit bundle instead of showing a parser error", async () => {
+    render(
+      <LocaleProvider initialLocale="en">
+        <VerifyClient query={NO_QUERY} />
+      </LocaleProvider>,
+    );
+    const file = new File(["not json"], "bundle.json", { type: "application/json" });
+    fireEvent.change(document.getElementById("verify-bundle-file") as HTMLInputElement, {
+      target: { files: [file] },
+    });
+
+    expect((await screen.findByRole("alert")).textContent).toBe(en.verify.errorBundleUnreadable);
+  });
 });

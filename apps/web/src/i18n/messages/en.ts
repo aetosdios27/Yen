@@ -780,7 +780,7 @@ export const en = {
     subtitle: "Check any payment or receipt against its permanent digital seal.",
     enterRecordIdLabel: "Record identifier",
     enterRecordIdPlaceholder: "e.g. 00000000-0000-4000-8000-000000000020",
-    fundIdLabel: "Fund identifier (optional)",
+    fundIdLabel: "Fund identifier",
     fundIdPlaceholder: "e.g. 00000000-0000-4000-8000-000000000010",
     verifyButton: "Check record",
     checking: "Checking record proof…",
@@ -845,6 +845,12 @@ export const en = {
     checkMerkleInclusion: "Inclusion proofs",
     checkBatchRanges: "Seal batches",
     checkAnchorReference: "Registry reference",
+    checkAnotherTitle: "Check another record",
+    errorNotFound:
+      "We could not find that record in this fund's public account book. Check both identifiers.",
+    errorFailed: "We could not check this record right now. Try again in a moment.",
+    errorBundleUnreadable:
+      "This file is not a readable audit bundle. Choose the JSON file exported from Yen.",
   },
 } as const;
 

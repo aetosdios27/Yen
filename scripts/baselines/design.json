@@ -10,21 +10,6 @@
     "count": 2
   },
   {
-    "file": "apps/web/src/app/verify/page.tsx",
-    "rule": "arbitrary-value",
-    "count": 13
-  },
-  {
-    "file": "apps/web/src/app/verify/page.tsx",
-    "rule": "palette-class",
-    "count": 3
-  },
-  {
-    "file": "apps/web/src/app/verify/page.tsx",
-    "rule": "text-opacity",
-    "count": 2
-  },
-  {
     "file": "apps/web/src/components/approval-pin-modal.tsx",
     "rule": "arbitrary-value",
     "count": 1

@@ -371,7 +371,7 @@ describe("journey 2: donate via upi and verify receipt", () => {
   });
 
   it("renders the verification page with its check form", async () => {
-    const { container } = await renderJourneyScreen(createElement(VerifyPage));
+    const { container } = await renderJourneyScreen(await VerifyPage({}));
 
     expect(screen.getByRole("heading", { level: 1, name: "Verify a record" })).toBeDefined();
     expect(container.querySelector("form")).not.toBeNull();
@@ -536,7 +536,7 @@ const JOURNEY_SCREENS: readonly JourneyScreen[] = [
   },
   {
     label: "/verify",
-    render: async () => (await renderJourneyScreen(createElement(VerifyPage))).container,
+    render: async () => (await renderJourneyScreen(await VerifyPage({}))).container,
   },
   {
     label: "/funds/[fundId]/treasurer",
