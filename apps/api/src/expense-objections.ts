@@ -165,28 +165,40 @@ export class PostgresExpenseObjectionStore {
         await saveExpense(tx, rejected.updatedExpense);
         return rejected.updatedExpense;
       }
-      const remaining = await tx<
-        { count: number }[]
-      >`SELECT count(*)::int AS count FROM expense_objections o LEFT JOIN expense_objection_resolutions r ON r.objection_id = o.id WHERE o.expense_id = ${expense.id} AND r.objection_id IS NULL`;
-      if ((remaining[0]?.count ?? 0) === 0) {
-        const result = evaluateObjectionWindow(expense, input.policy, input.nowUtc);
-        if (result.transitioned) {
-          await appendFundEventInTx(
-            tx,
-            expense.fundId,
-            toEventInput({
-              fund_id: expense.fundId,
-              type: "expense.approved",
-              actor: actorId,
-              occurred_at: input.nowUtc,
-              payload: { expense_id: expense.id },
-            }),
-          );
-          await saveExpense(tx, result.expense);
-          return result.expense;
-        }
-      }
-      return expense;
+      return finalizeLockedExpense(tx, expense, {
+        policy: input.policy,
+        nowUtc: input.nowUtc,
+        actorId,
+      });
     });
   }
+}
+
+// Callers hold the expense row lock. Read objections in a fresh statement so a
+// raise that committed while the lock was being acquired cannot be missed.
+export async function finalizeLockedExpense(
+  tx: TransactionSql,
+  expense: ExpenseRequest,
+  input: { policy: FundPolicy; nowUtc: string; actorId: PseudonymId },
+): Promise<ExpenseRequest> {
+  const open = await tx`
+    SELECT 1 FROM expense_objections o
+    LEFT JOIN expense_objection_resolutions r ON r.objection_id = o.id
+    WHERE o.expense_id = ${expense.id} AND r.objection_id IS NULL LIMIT 1
+  `;
+  const result = evaluateObjectionWindow(expense, input.policy, input.nowUtc, open.length > 0);
+  if (!result.transitioned) return expense;
+  await appendFundEventInTx(
+    tx,
+    expense.fundId,
+    toEventInput({
+      fund_id: expense.fundId,
+      type: "expense.approved",
+      actor: input.actorId,
+      occurred_at: input.nowUtc,
+      payload: { expense_id: expense.id },
+    }),
+  );
+  await saveExpense(tx, result.expense);
+  return result.expense;
 }

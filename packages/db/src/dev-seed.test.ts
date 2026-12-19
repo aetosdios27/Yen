@@ -87,8 +87,11 @@ databaseSuite("dev-seed database integration", (sql) => {
 
     // Verify 3 Expense Requests
     expect(result.expenses).toHaveLength(3);
+    for (const expense of result.expenses) {
+      expect(expense.requesterId).toBe(`psn_${SEED_CONSTANTS.treasurerPseudonymId}`);
+    }
     const expenseRows =
-      await sql`SELECT id, status, amount_paise FROM expense_requests WHERE fund_id = ${result.fund.id} ORDER BY amount_paise DESC`;
+      await sql`SELECT id, status, (expense_data->>'amountPaise')::bigint AS amount_paise FROM expenses WHERE fund_id = ${result.fund.id} ORDER BY amount_paise DESC`;
     expect(expenseRows).toHaveLength(3);
 
     const approvedExp = expenseRows.find((e) => e.status === "approved");
@@ -102,6 +105,41 @@ databaseSuite("dev-seed database integration", (sql) => {
     expect(paidExp).toBeDefined();
     expect(BigInt(paidExp?.amount_paise)).toBe(3500000n); // 35,000 rupees in paise
 
+    const mappings = await sql`SELECT * FROM fund_pseudonyms WHERE fund_id = ${result.fund.id}`;
+    expect(mappings).toHaveLength(6);
+    const records = await sql`SELECT expense_data FROM expenses WHERE fund_id = ${result.fund.id}`;
+    for (const { expense_data: expense } of records) {
+      expect(expense.requesterId).toBe(`psn_${SEED_CONSTANTS.treasurerPseudonymId}`);
+      expect(expense.holdId).toBeTruthy();
+      expect(expense.expiresAt).toBeNull();
+      expect(expense.approvals).toHaveLength(expense.status === "submitted" ? 0 : 2);
+      if (expense.approvedAt) {
+        expect(Date.parse(expense.approvedAt)).toBeGreaterThan(Date.parse(expense.objectionEndsAt));
+      }
+      const events = await sql`SELECT type, occurred_at FROM fund_events
+        WHERE payload->>'expense_id' = ${expense.id}`;
+      const approved = events.find((event) => event.type === "expense.approved");
+      if (expense.approvedAt) expect(approved?.occurred_at).toBe(expense.approvedAt);
+    }
+    const holds =
+      await sql`SELECT status, sum(amount)::bigint AS amount FROM konto_holds GROUP BY status`;
+    expect(holds).toEqual(
+      expect.arrayContaining([
+        { status: "PENDING", amount: 10000000n },
+        { status: "COMMITTED", amount: 3500000n },
+      ]),
+    );
+    const [debit] = await sql`SELECT type, amount_paise, matched_expense_id, reconciliation_status
+      FROM bank_transactions WHERE id = ${SEED_CONSTANTS.bankTx4PaidExpenseId}`;
+    expect(debit).toEqual({
+      type: "debit",
+      amount_paise: 3500000n,
+      matched_expense_id: SEED_CONSTANTS.expense3PaidId,
+      reconciliation_status: "matched",
+    });
+    const approvals = await sql`SELECT * FROM expense_approvals`;
+    expect(approvals).toHaveLength(4);
+
     // Verify Konto Ledger Accounts and Entries
     const entrySumRows = await sql`SELECT sum(amount)::bigint as total FROM konto_entries`;
     expect(BigInt(entrySumRows[0]?.total ?? 0)).toBe(0n); // zero-sum double entry invariant
@@ -112,7 +150,34 @@ databaseSuite("dev-seed database integration", (sql) => {
     expect(result.eventCount).toBe(23);
 
     // Verify Idempotency: Running seedDevDatabase again on the same DB succeeds
+    const beforeEvents = await sql`SELECT * FROM fund_events ORDER BY seq`;
+    const beforeHolds = await sql`SELECT * FROM konto_holds ORDER BY id`;
     const rerunResult = await seedDevDatabase(sql);
+    expect(await sql`SELECT * FROM fund_events ORDER BY seq`).toEqual(beforeEvents);
+    expect(await sql`SELECT * FROM konto_holds ORDER BY id`).toEqual(beforeHolds);
+    expect(await sql`SELECT expense_data FROM expenses WHERE fund_id = ${result.fund.id}`).toEqual(
+      records,
+    );
     expect(rerunResult.fund.id).toBe(result.fund.id);
+  });
+});
+
+databaseSuite("dev-seed preserves existing demo activity", (sql) => {
+  it("does not overwrite edited records or duplicate financial history", async () => {
+    await seedDevDatabase(sql);
+    await sql`UPDATE expenses SET status = 'reconciled',
+      expense_data = expense_data || '{"status":"reconciled"}'::jsonb
+      WHERE id = ${SEED_CONSTANTS.expense3PaidId}`;
+    await sql`UPDATE funds SET title = 'Student robotics travel' WHERE id = ${SEED_CONSTANTS.fundId}`;
+    const before = await sql`SELECT * FROM expenses ORDER BY id`;
+    const events = await sql`SELECT * FROM fund_events ORDER BY seq`;
+    const entries = await sql`SELECT * FROM konto_entries ORDER BY id`;
+    await seedDevDatabase(sql);
+    expect(await sql`SELECT * FROM expenses ORDER BY id`).toEqual(before);
+    expect(await sql`SELECT * FROM fund_events ORDER BY seq`).toEqual(events);
+    expect(await sql`SELECT * FROM konto_entries ORDER BY id`).toEqual(entries);
+    expect((await sql`SELECT title FROM funds WHERE id = ${SEED_CONSTANTS.fundId}`)[0]?.title).toBe(
+      "Student robotics travel",
+    );
   });
 });

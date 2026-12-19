@@ -2,6 +2,7 @@ import { render, screen } from "@testing-library/react";
 import { paise } from "@yen/shared";
 import { describe, expect, it } from "vitest";
 import { LocaleProvider } from "../i18n";
+import { formatDate, formatTime } from "../lib/format";
 import { ExpenseTimeline } from "./expense-timeline";
 
 describe("ExpenseTimeline", () => {
@@ -100,4 +101,39 @@ describe("ExpenseTimeline", () => {
     expect(screen.getByText("स्वीकृतियाँ (0 / 2)")).toBeTruthy();
     expect(screen.getByText("भुगतान संपन्न")).toBeTruthy();
   });
+
+  it.each(["en", "hi"] as const)(
+    "formats ISO step and approval timestamps in %s without showing raw ISO text",
+    (locale) => {
+      const createdIso = "2026-11-15T13:42:00Z";
+      const approvedIso = "2026-11-15T14:15:00Z";
+      render(
+        <LocaleProvider initialLocale={locale}>
+          <ExpenseTimeline
+            status="submitted"
+            amountPaise={paise(50000)}
+            payeeName="Ramesh Electricals"
+            createdAt={createdIso}
+            submittedAt={createdIso}
+            holdReservedAt={createdIso}
+            requiredQuorum={2}
+            approvals={[
+              {
+                approverId: "user-1",
+                approverName: "Asha Rao",
+                approvedAt: approvedIso,
+              },
+            ]}
+          />
+        </LocaleProvider>,
+      );
+
+      expect(screen.queryByText(createdIso)).toBeNull();
+      expect(screen.queryByText(approvedIso)).toBeNull();
+      const expectedCreated = `${formatDate(createdIso, { locale })}, ${formatTime(createdIso, { locale })}`;
+      const expectedApproved = `${formatDate(approvedIso, { locale })}, ${formatTime(approvedIso, { locale })}`;
+      expect(screen.getAllByText(expectedCreated).length).toBeGreaterThan(0);
+      expect(screen.getByText(expectedApproved)).toBeTruthy();
+    },
+  );
 });

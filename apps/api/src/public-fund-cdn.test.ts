@@ -18,7 +18,15 @@ import {
   PublicReadCache,
 } from "./public-cache.js";
 import { signPartnerWebhook } from "./reconciliation/webhook-signature.js";
-import { MemoryRateLimitStore } from "./stores.js";
+import { MemoryEvidenceStore, MemoryRateLimitStore, type StoredEvidence } from "./stores.js";
+
+function deferredGate() {
+  let resolve: () => void = () => undefined;
+  const promise = new Promise<void>((release) => {
+    resolve = release;
+  });
+  return { promise, resolve };
+}
 
 const owner = { id: "00000000-0000-4000-8000-000000000001", role: "owner" as const };
 const donor = { id: "00000000-0000-4000-8000-000000000002", role: "donor" as const };
@@ -532,11 +540,404 @@ describe("public fund privacy leakage matrix", () => {
     expect(anonymous.status).toBe(200);
     expect(anonymous.headers.get("cache-control")).toBe(PUBLIC_READ_CACHE_CONTROL);
     expect(anonymous.headers.get("cache-tag")).toBe(fundCacheTags(fundA, orgIdFor(fundA)));
+    expect(anonymous.headers.get("vary")).toContain("cookie");
 
     const ownerView = await apps.ownerApp.request(`/v1/funds/${fundA}/audit-bundle`);
     expect(ownerView.status).toBe(200);
     expect(ownerView.headers.get("cache-control")).toBe(PRIVATE_READ_CACHE_CONTROL);
     expect(ownerView.headers.get("cache-tag")).toBeNull();
     expect(ownerView.headers.get("etag")).toBeNull();
+  });
+
+  it("coalesces concurrent anonymous fund lookups while leaving authenticated lookups fresh", async () => {
+    let releaseFund: () => void = () => undefined;
+    let fundGate: Promise<void> | undefined;
+    const baseFunds = new MemoryFundStore();
+    let fundGets = 0;
+    let firstLookupStarted: () => void = () => undefined;
+    const lookupStarted = new Promise<void>((resolve) => {
+      firstLookupStarted = resolve;
+    });
+
+    const countedFunds: AppDependencies["fundStore"] = {
+      get: async (id) => {
+        fundGets += 1;
+        firstLookupStarted();
+        if (fundGate) await fundGate;
+        return baseFunds.get(id);
+      },
+      set: (id, record) => baseFunds.set(id, record),
+      changeVisibility: (input) => baseFunds.changeVisibility(input),
+    };
+    const cache = new PublicReadCache({ clock: () => startedAt });
+    const shared = {
+      fundStore: countedFunds,
+      publicReadCache: cache,
+      publicFundHead: async (id: string) =>
+        id === fundA
+          ? { latestEventHash: hashOne, anchorStateHash: "", orgId: orgIdFor(id) }
+          : null,
+      policy: devPolicy,
+      clock: () => startedAt,
+      logger: { log: () => undefined },
+      concurrencyLimit: 200,
+      rateLimits: {
+        ip: { capacity: 500, refillMs: 60_000 },
+        principal: { capacity: 500, refillMs: 60_000 },
+      },
+    } satisfies Partial<AppDependencies>;
+
+    const ownerApp = createApp({ ...shared, principal: owner, idGenerator: () => fundA });
+    const publicApp = createApp({ ...shared, principal: null, idGenerator: () => fundA });
+    await createFund(ownerApp, "coalesce-auth");
+
+    fundGets = 0;
+    fundGate = new Promise<void>((resolve) => {
+      releaseFund = resolve;
+    });
+    const coldBurst = Array.from({ length: 20 }, () => publicApp.request(summaryUrl(fundA)));
+    await lookupStarted;
+    releaseFund();
+    const coldResponses = await Promise.all(coldBurst);
+    expect(coldResponses.every((response) => response.status === 200)).toBe(true);
+    expect(fundGets).toBe(1);
+
+    // Concurrent authenticated lookups remain uncoalesced and never share the public flight.
+    fundGate = undefined;
+    const ownerResponses = await Promise.all(
+      Array.from({ length: 5 }, () => ownerApp.request(summaryUrl(fundA))),
+    );
+    expect(ownerResponses.every((response) => response.status === 200)).toBe(true);
+    expect(ownerResponses.every((response) => response.headers.get("etag") === null)).toBe(true);
+    expect(fundGets).toBe(6);
+
+    // Warm anonymous burst also coalesces instead of multiplying store reads.
+    fundGate = new Promise<void>((resolve) => {
+      releaseFund = resolve;
+    });
+    const warmBurst = Array.from({ length: 20 }, () => publicApp.request(summaryUrl(fundA)));
+    releaseFund();
+    const warmResponses = await Promise.all(warmBurst);
+    expect(warmResponses.every((response) => response.status === 200)).toBe(true);
+    expect(fundGets).toBe(7);
+  });
+
+  it("never caches null head entries when private or missing funds receive If-None-Match", async () => {
+    const apps = fixture();
+    await createFund(apps.privateOwnerApp, "private-head", "private");
+
+    const response = await apps.publicApp.request(summaryUrl(fundC), {
+      headers: { "if-none-match": eventHashEtag(fundC, hashOne) },
+    });
+    expect(response.status).toBe(404);
+    expect(response.headers.get("cache-control")).toBeNull();
+    expect(apps.cache.read(fundC, FUND_HEAD_KIND)).toBeUndefined();
+    expect(apps.cache.read(fundC, "summary")).toBeUndefined();
+  });
+
+  it("does not share a permission snapshot with a later request", async () => {
+    const funds = new MemoryFundStore();
+    const started = deferredGate();
+    const release = deferredGate();
+    let hold = false;
+    const fundStore: AppDependencies["fundStore"] = {
+      get: async (id) => {
+        const entry = await funds.get(id);
+        if (hold) {
+          hold = false;
+          started.resolve();
+          await release.promise;
+        }
+        return entry;
+      },
+      set: (id, entry) => funds.set(id, entry),
+      changeVisibility: (input) => funds.changeVisibility(input),
+    };
+    const shared = {
+      fundStore,
+      policy: devPolicy,
+      idGenerator: () => fundA,
+      logger: { log: () => undefined },
+    };
+    const writer = createApp({ ...shared, principal: owner });
+    const reader = createApp({ ...shared, principal: null });
+    await createFund(writer, "permission-snapshot");
+    hold = true;
+    const initial = reader.request(summaryUrl(fundA));
+    await started.promise;
+    try {
+      const changed = await writer.request(`/v1/funds/${fundA}/visibility`, {
+        method: "PUT",
+        headers: { "content-type": "application/json", "Idempotency-Key": "permission-change" },
+        body: JSON.stringify({ visibility: "private", expectedVersion: 1 }),
+      });
+      expect(changed.status).toBe(200);
+      const later = await reader.request(summaryUrl(fundA), {
+        headers: { "cache-control": "no-cache" },
+      });
+      expect(later.status).toBe(404);
+    } finally {
+      release.resolve();
+      await initial;
+    }
+  });
+
+  it("does not repopulate a private page after invalidation during a head lookup", async () => {
+    const started = deferredGate();
+    const release = deferredGate();
+    const cache = new PublicReadCache({ clock: Date.now });
+    const shared = {
+      fundStore: new MemoryFundStore(),
+      policy: devPolicy,
+      idGenerator: () => fundA,
+      logger: { log: () => undefined },
+      publicReadCache: cache,
+      publicFundHead: async () => {
+        started.resolve();
+        await release.promise;
+        return { latestEventHash: hashOne, anchorStateHash: "", orgId: orgIdFor(fundA) };
+      },
+    };
+    const writer = createApp({ ...shared, principal: owner });
+    const reader = createApp({ ...shared, principal: null });
+    await createFund(writer, "head-race");
+    const read = reader.request(summaryUrl(fundA));
+    await started.promise;
+    const changed = await writer.request(`/v1/funds/${fundA}/visibility`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", "Idempotency-Key": "head-race-change" },
+      body: JSON.stringify({ visibility: "private", expectedVersion: 1 }),
+    });
+    release.resolve();
+    expect(changed.status).toBe(200);
+    expect((await read).status).toBe(404);
+    expect(cache.read(fundA, "summary")).toBeUndefined();
+    expect(cache.read(fundA, FUND_HEAD_KIND)).toBeUndefined();
+  });
+
+  it("removes a stale validator when a refreshed head disappears", async () => {
+    const cache = new PublicReadCache({ clock: Date.now });
+    await cache.load(fundA, FUND_HEAD_KIND, async () => hashOne);
+    await cache.load(fundA, FUND_HEAD_KIND, async () => null, {
+      revalidate: true,
+    });
+    const fresh = await cache.load(fundA, FUND_HEAD_KIND, async () => hashTwo);
+    expect(fresh.body).toBe(hashTwo);
+  });
+
+  it("discards an in-flight cache write if the fund is invalidated mid-flight", async () => {
+    let releaseRead: () => void = () => undefined;
+    let readStarted: () => void = () => undefined;
+    const inFlightRead = new Promise<void>((resolve) => {
+      readStarted = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    const cache = new PublicReadCache({ clock: () => startedAt });
+    const fundStore = new MemoryFundStore();
+    let donationsCalls = 0;
+    const shared = {
+      fundStore,
+      publicReadCache: cache,
+      publicFundReadStore: {
+        pledgedPaise: async () => 0n,
+        anchoredItems: async () => new Set<string>(),
+        donations: async () => {
+          donationsCalls += 1;
+          if (donationsCalls === 1) {
+            readStarted();
+            await gate;
+          }
+          return [];
+        },
+      },
+      policy: devPolicy,
+      clock: () => startedAt,
+      logger: { log: () => undefined },
+    } satisfies Partial<AppDependencies>;
+    const ownerApp = createApp({ ...shared, principal: owner, idGenerator: () => fundA });
+    const publicApp = createApp({ ...shared, principal: null, idGenerator: () => fundA });
+    await createFund(ownerApp, "race-fund", "public");
+
+    const staleReadPromise = publicApp.request(summaryUrl(fundA));
+    await inFlightRead;
+
+    const visibilityUpdate = await ownerApp.request(`/v1/funds/${fundA}/visibility`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", "Idempotency-Key": "flip-private" },
+      body: JSON.stringify({ visibility: "private", expectedVersion: 1 }),
+    });
+    expect(visibilityUpdate.status).toBe(200);
+
+    releaseRead();
+    const staleRead = await staleReadPromise;
+    expect(staleRead.status).toBe(200);
+    expect(cache.read(fundA, "summary")).toBeUndefined();
+    expect(cache.read(fundA, FUND_HEAD_KIND)).toBeUndefined();
+
+    const followUp = await publicApp.request(summaryUrl(fundA));
+    expect(followUp.status).toBe(404);
+  });
+
+  it("forces no-cache requests past an existing non-revalidating in-flight read", async () => {
+    let releaseFirst: () => void = () => undefined;
+    let firstEntered: () => void = () => undefined;
+    const firstStarted = new Promise<void>((resolve) => {
+      firstEntered = resolve;
+    });
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let callCount = 0;
+    const cache = new PublicReadCache({ clock: () => startedAt });
+    const fundStore = new MemoryFundStore();
+    const shared = {
+      fundStore,
+      publicReadCache: cache,
+      publicFundReadStore: {
+        pledgedPaise: async () => {
+          callCount += 1;
+          if (callCount === 1) {
+            firstEntered();
+            await firstGate;
+            return 100n;
+          }
+          return 200n;
+        },
+        anchoredItems: async () => new Set<string>(),
+        donations: async () => [],
+      },
+      policy: devPolicy,
+      clock: () => startedAt,
+      logger: { log: () => undefined },
+    } satisfies Partial<AppDependencies>;
+    const ownerApp = createApp({ ...shared, principal: owner, idGenerator: () => fundA });
+    const publicApp = createApp({ ...shared, principal: null, idGenerator: () => fundA });
+    await createFund(ownerApp, "nocache-race", "public");
+
+    const normalPromise = publicApp.request(summaryUrl(fundA));
+    await firstStarted;
+    const noCacheResponse = await publicApp.request(summaryUrl(fundA), {
+      headers: { "cache-control": "no-cache" },
+    });
+    expect(noCacheResponse.status).toBe(200);
+    expect(await noCacheResponse.json()).toMatchObject({ pledgedPaise: "200" });
+
+    releaseFirst();
+    const normalResponse = await normalPromise;
+    expect(normalResponse.status).toBe(200);
+    expect(callCount).toBe(2);
+    const warm = await publicApp.request(summaryUrl(fundA));
+    expect(await warm.json()).toMatchObject({ pledgedPaise: "200" });
+    expect(callCount).toBe(2);
+  });
+
+  it("deduplicates timeline display names and skips evidence reads for anonymous expense detail", async () => {
+    const cache = new PublicReadCache({ clock: () => startedAt });
+    const fundStore = new MemoryFundStore();
+    const baseDisplay = new MemoryDisplayNameStore();
+    const requester = "psn_00000000-0000-4000-8000-000000000021";
+    baseDisplay.set(fundA, requester, "Aarav Sharma");
+    let displayNameLookups = 0;
+    const displayNameStore: AppDependencies["displayNameStore"] = {
+      get: async (id, pseudonymId) => {
+        displayNameLookups += 1;
+        return baseDisplay.get(id, pseudonymId);
+      },
+      officeholderNamesShown: (id) => baseDisplay.officeholderNamesShown(id),
+    };
+
+    const baseExpenses = new InMemoryExpenseStore();
+    const firstExpense = { ...expense(fundA), amountPaise: 2500 } as unknown as ExpenseRequest;
+    const secondExpense = {
+      ...expense(fundA),
+      id: "00000000-0000-4000-8000-000000000029",
+      amountPaise: 2500,
+    } as unknown as ExpenseRequest;
+    let expenseGets = 0;
+    const expenseStore: AppDependencies["expenseStore"] = {
+      ...baseExpenses,
+      list: async () => [firstExpense, secondExpense],
+      get: async (id) => {
+        expenseGets += 1;
+        return id === firstExpense.id ? firstExpense : null;
+      },
+      save: baseExpenses.save.bind(baseExpenses),
+      atomicApprove: baseExpenses.atomicApprove.bind(baseExpenses),
+    };
+
+    const baseEvidence = new MemoryEvidenceStore();
+    const evidenceRecord: StoredEvidence = {
+      evidenceId: "00000000-0000-4000-8000-000000000031",
+      fundId: fundA,
+      expenseId: firstExpense.id,
+      fileSha256: "d".repeat(64),
+      mimeType: "application/pdf",
+      fileSizeBytes: 12,
+      fileName: "bill.pdf",
+      objectKey: "obj-1",
+      duplicateDetected: false,
+      isDuplicate: false,
+      vendorName: "Private Vendor Name",
+      createdAt: "2026-10-28T00:00:00.000Z",
+      scan: { scannerName: "test", signatureVersion: "v1", result: "clean" },
+    };
+    await baseEvidence.save(evidenceRecord);
+    let evidenceGets = 0;
+    const evidenceStore: AppDependencies["evidenceStore"] = {
+      ...baseEvidence,
+      expenseBelongsToFund: baseEvidence.expenseBelongsToFund.bind(baseEvidence),
+      save: baseEvidence.save.bind(baseEvidence),
+      findBySha256: baseEvidence.findBySha256.bind(baseEvidence),
+      getByExpense: async (id, expenseId) => {
+        evidenceGets += 1;
+        return baseEvidence.getByExpense(id, expenseId);
+      },
+    };
+
+    const shared = {
+      fundStore,
+      expenseStore,
+      evidenceStore,
+      displayNameStore,
+      publicReadCache: cache,
+      policy: devPolicy,
+      clock: () => startedAt,
+      logger: { log: () => undefined },
+      rateLimits: {
+        ip: { capacity: 500, refillMs: 60_000 },
+        principal: { capacity: 500, refillMs: 60_000 },
+      },
+    } satisfies Partial<AppDependencies>;
+    const ownerApp = createApp({ ...shared, principal: owner, idGenerator: () => fundA });
+    const donorApp = createApp({ ...shared, principal: donor, idGenerator: () => fundA });
+    const publicApp = createApp({ ...shared, principal: null, idGenerator: () => fundA });
+    await createFund(ownerApp, "dedupe-fund", "public");
+
+    const timeline = await publicApp.request(`/v1/funds/${fundA}/public/timeline`);
+    expect(timeline.status).toBe(200);
+    expect(displayNameLookups).toBe(1);
+
+    const anonDetails = await Promise.all(
+      Array.from({ length: 10 }, () =>
+        publicApp.request(`/v1/funds/${fundA}/public/expenses/${firstExpense.id}`),
+      ),
+    );
+    expect(anonDetails.every((response) => response.status === 200)).toBe(true);
+    expect(evidenceGets).toBe(0);
+    expect(expenseGets).toBe(1);
+
+    // Donor view still loads vendorName privately without writing to the public cache.
+    const donorDetail = await donorApp.request(
+      `/v1/funds/${fundA}/public/expenses/${firstExpense.id}`,
+    );
+    expect(donorDetail.status).toBe(200);
+    expect(donorDetail.headers.get("cache-control")).toBe(PRIVATE_READ_CACHE_CONTROL);
+    expect(await donorDetail.json()).toMatchObject({ payeeName: "Private Vendor Name" });
+    expect(evidenceGets).toBe(1);
+    expect(JSON.stringify(cache.read(fundA, `expense:${firstExpense.id}`)?.body)).not.toContain(
+      "Private Vendor Name",
+    );
   });
 });

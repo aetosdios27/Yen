@@ -37,9 +37,11 @@ is byte for byte what production runs. The digest also pins the image in
 every registered task definition, so a mutable tag can never swap the bytes
 under a running service.
 
-Until the root `Dockerfile` lands with the API image work, the guard step in
-the `image` job reports `ready=false` and every later job skips itself, so
-the pipeline stays green and dormant instead of failing every merge.
+CI builds the root image, runs the migration command against a separate
+PostgreSQL database, and loads the API bootstrap as a non-root user. This
+does not exercise cloud credentials, staging readiness or production approval.
+Before merging the image, confirm the environment protections and staging
+resources below: the Dockerfile activates the deployment workflow.
 
 ## Environments and approval
 

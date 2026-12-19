@@ -68,7 +68,7 @@ run() {
 
 run_capture() {
   if [[ -n "${DRY_RUN:-}" ]]; then
-    log "[dry-run] $*"
+    log "[dry-run] $*" >&2
     case "$1 $2" in
       "aws sts get-caller-identity")
         printf '%s\n' "${DRY_ACCOUNT_ID:-000000000000}"
@@ -78,6 +78,9 @@ run_capture() {
         ;;
       "aws ecs describe-task-definition")
         printf '%s\n' '{"containerDefinitions":[{"name":"api","image":"mock"}]}'
+        ;;
+      "aws ecs register-task-definition")
+        printf '%s\n' 'arn:aws:ecs:mock:000000000000:task-definition/yen-api:43'
         ;;
       *)
         printf '%s\n' ""
@@ -149,7 +152,12 @@ image() {
     log "[dry-run] aws ecr get-login-password | docker login --username AWS --password-stdin $registry_host"
     log "[dry-run] docker build --build-arg YEN_BUILD_SHA=$git_sha --build-arg SENTRY_RELEASE=$sentry_release --tag $registry_uri:sha-$git_sha ."
     log "[dry-run] docker push $registry_uri:sha-$git_sha"
-    log "digest=sha256:${DRY_IMAGE_DIGEST:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}"
+    digest="sha256:${DRY_IMAGE_DIGEST:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}"
+    [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || fail "invalid dry run digest"
+    if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+      echo "digest=$digest" >>"$GITHUB_OUTPUT"
+    fi
+    log "digest=$digest"
     return 0
   fi
 
@@ -185,7 +193,7 @@ register_revision() {
     'del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy)
      | .containerDefinitions[0].image = $image' \
     --arg image "$image_uri")"
-  run_capture aws ecs register-task-definition --cli-input-json "$body" --query 'taskDefinition.revision' --output text
+  run_capture aws ecs register-task-definition --cli-input-json "$body" --query 'taskDefinition.taskDefinitionArn' --output text
 }
 
 # ECS run-task overrides cannot pin the image, so the migration task
@@ -444,9 +452,15 @@ case "$1 $2" in
   "ecs describe-task-definition")
     printf '%s' '{"containerDefinitions":[{"name":"api","image":"old"}],"family":"yen-api"}'
     ;;
-  "ecs register-task-definition") printf '43' ;;
+  "ecs register-task-definition")
+    [[ "$*" == *"--query taskDefinition.taskDefinitionArn "* ]] || exit 254
+    printf 'arn:aws:ecs:us-east-1:123456789012:task-definition/yen-api:43'
+    ;;
   "secretsmanager get-secret-value") printf 'postgres://selftest' ;;
-  "ecs run-task") printf 'arn:aws:ecs:us-east-1:123456789012:task/yen-selftest' ;;
+  "ecs run-task")
+    [[ "$*" == *"--task-definition arn:aws:ecs:us-east-1:123456789012:task-definition/yen-api:43 "* ]] || exit 254
+    printf 'arn:aws:ecs:us-east-1:123456789012:task/yen-selftest'
+    ;;
   "ecs wait")
     case "$3" in
       tasks-stopped) exit 0 ;;
@@ -463,7 +477,10 @@ case "$1 $2" in
   "ecs describe-services")
     printf '%s' 'arn:aws:ecs:us-east-1:123456789012:task-definition/yen-api:42'
     ;;
-  "ecs update-service") printf '{}' ;;
+  "ecs update-service")
+    [[ "$*" =~ --task-definition\ arn:aws:ecs:us-east-1:123456789012:task-definition/yen-api:(41|43)\  ]] || exit 254
+    printf '{}'
+    ;;
   *)
     printf 'selftest aws shim: unexpected call: %s\n' "$*" >&2
     exit 254
@@ -497,6 +514,12 @@ EOF
 
   local digest
   digest="sha256:$(printf 'a%.0s' {1..64})"
+
+  expect_ok "image dry run succeeds without cloud access" \
+    env "${shim_env[@]}" DRY_RUN=1 GITHUB_OUTPUT="$tmp/image-output" \
+      bash "$script" image "$(printf 'b%.0s' {1..40})"
+  expect_ok "image dry run exports the digest for migration and deployment" \
+    grep -Fx "digest=$digest" "$tmp/image-output"
 
   # Negative test: the migration container exits nonzero, so the migrate
   # command fails and the workflow's deploy job (which needs the migration

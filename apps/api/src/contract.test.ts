@@ -95,6 +95,15 @@ it("validates every documented status and sent header against the committed Open
   const clock = () => currentTime;
   const otpDeliveryProvider = new DevStubOtpDeliveryProvider(clock);
   const base = {
+    readFundBalances: async (fundId: string) => ({
+      fundId,
+      bankPaise: 10n,
+      pendingSpendPaise: 0n,
+      availablePaise: 10n,
+      donationsPaise: 10n,
+      pledgedPaise: 0n,
+      expensesPaise: 0n,
+    }),
     principal: { id: "00000000-0000-4000-8000-000000000001", role: "owner" as const },
     idGenerator,
     clock,
@@ -439,7 +448,17 @@ it("validates every documented status and sent header against the committed Open
   await check("/v1/auth/logout-all", "post", logoutAllRes);
 
   const evidencePath = "/v1/funds/{fundId}/expenses/{expenseId}/evidence";
-  const expenseId = "00000000-0000-4000-8000-000000000002";
+  const expenseResponse = await app.request(`/v1/funds/${id}/expenses`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "Idempotency-Key": "evidence-expense" },
+    body: JSON.stringify({
+      amountPaise: "10000",
+      description: "Solar supplies",
+      recipientRef: "solar@bank",
+    }),
+  });
+  expect(expenseResponse.status).toBe(201);
+  const expenseId = z.object({ id: z.string() }).parse(await expenseResponse.json()).id;
   const evidenceUrl = `/v1/funds/${id}/expenses/${expenseId}/evidence`;
   const evidenceFd = new FormData();
   evidenceFd.append(
