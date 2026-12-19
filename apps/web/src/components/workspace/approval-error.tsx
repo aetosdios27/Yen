@@ -25,7 +25,7 @@ export function ApprovalError({
       </p>
       {missing ? (
         <Button asChild variant="primary">
-          <Link href={`/funds/${encodeURIComponent(fundId)}/treasurer`}>
+          <Link href={`/funds/${encodeURIComponent(fundId)}/dashboard`}>
             {t("approver.backToOverview")}
           </Link>
         </Button>
