@@ -702,6 +702,8 @@ export const hi: Messages = {
   },
   expenseTimeline: {
     title: "अनुरोध की प्रगति",
+    recordedApprovals: "दर्ज स्वीकृतियाँ",
+    noReason: "कोई कारण दर्ज नहीं",
     stateDraft: "ड्राफ्ट तैयार",
     stateDraftDesc: "खजांची द्वारा खर्च का ड्राफ्ट तैयार",
     stateSubmitted: "अनुरोध प्रस्तुत",

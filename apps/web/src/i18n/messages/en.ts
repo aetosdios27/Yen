@@ -724,6 +724,8 @@ export const en = {
   },
   expenseTimeline: {
     title: "Request progress",
+    recordedApprovals: "Recorded approvals",
+    noReason: "No reason provided",
     stateDraft: "Draft created",
     stateDraftDesc: "Expense drafted by treasurer",
     stateSubmitted: "Request submitted",

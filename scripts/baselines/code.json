@@ -375,16 +375,6 @@
     "count": 138
   },
   {
-    "file": "apps/web/src/components/expense-timeline.tsx",
-    "rule": "file-size",
-    "count": 16
-  },
-  {
-    "file": "apps/web/src/components/expense-timeline.tsx",
-    "rule": "function-size",
-    "count": 40
-  },
-  {
     "file": "apps/web/src/components/fund/data.ts",
     "rule": "function-size",
     "count": 23
