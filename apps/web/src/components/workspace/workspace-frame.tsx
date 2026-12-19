@@ -10,7 +10,15 @@ const linkClass =
   "tap-target flex h-full flex-col items-center justify-center gap-1 rounded-control px-2 py-2 text-center text-caption text-ink-muted hover:bg-soft hover:text-ink lg:flex-row lg:justify-start lg:gap-3 lg:px-4 lg:text-left lg:text-body lg:font-medium";
 
 /** Fund navigation: a rail on wide screens, three equal tabs on phones. */
-export function WorkspaceFrame({ fundId, children }: { fundId: string; children: ReactNode }) {
+export function WorkspaceFrame({
+  fundId,
+  isOverview = true,
+  children,
+}: {
+  fundId: string;
+  isOverview?: boolean;
+  children: ReactNode;
+}) {
   const { t } = useI18n();
   const base = `/funds/${encodeURIComponent(fundId)}`;
   return (
@@ -23,8 +31,8 @@ export function WorkspaceFrame({ fundId, children }: { fundId: string; children:
           <li>
             <Link
               href={`${base}/dashboard`}
-              aria-current="page"
-              className={cn(linkClass, "bg-soft text-ink")}
+              aria-current={isOverview ? "page" : undefined}
+              className={cn(linkClass, isOverview && "bg-soft text-ink")}
             >
               <LayoutGrid aria-hidden="true" className="size-5" strokeWidth={1.5} />
               {t("workspace.overview")}

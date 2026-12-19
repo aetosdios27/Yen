@@ -50,11 +50,6 @@
     "count": 1
   },
   {
-    "file": "apps/web/src/components/expense-timeline.tsx",
-    "rule": "arbitrary-value",
-    "count": 1
-  },
-  {
     "file": "apps/web/src/components/fund/fund-header.tsx",
     "rule": "arbitrary-value",
     "count": 1

@@ -1,10 +1,10 @@
 "use client";
-
-import { formatInr, type Paise } from "@yen/shared";
-import { useI18n } from "../i18n";
-import { formatTimestamp } from "../lib/format";
+// Progress dates and money follow the locale and zone chosen in the browser.
+import type { Paise } from "@yen/shared";
+import { CheckCircle2, Clock, XCircle } from "lucide-react";
+import { type Locale, type MessageKey, useI18n } from "../i18n";
+import { formatMoney, formatTimestamp } from "../lib/format";
 import { cn } from "./cn";
-import { CheckCircleIcon, ClockIcon, XCircleIcon } from "./icons";
 
 export type ExpenseTimelineStatus =
   | "draft"
@@ -46,33 +46,48 @@ interface StepItem {
   state: "completed" | "current" | "pending" | "rejected";
 }
 
-export function ExpenseTimeline({
-  status,
-  amountPaise,
-  payeeName,
-  createdAt,
-  submittedAt,
-  holdReservedAt,
-  approvals = [],
-  approvalsCount,
-  requiredQuorum = 2,
-  settledAt,
-  rejectedAt,
-  rejectionReason,
-  expiredAt,
-  className,
-}: ExpenseTimelineProps) {
-  const { t, locale } = useI18n();
-  const isRejected = status === "rejected";
-  const isExpired = status === "expired";
-  const isSettled = status === "settled";
-  const isSubmitted = status !== "draft" || submittedAt !== undefined;
-  const isHoldActive = isSubmitted && (holdReservedAt !== undefined || status !== "draft");
+const STEP_ICONS = {
+  completed: { Icon: CheckCircle2, tone: "text-verified-ink" },
+  current: { Icon: Clock, tone: "text-pending-ink" },
+  rejected: { Icon: XCircle, tone: "text-rejected-ink" },
+} as const;
 
-  const approvedCount = approvalsCount ?? approvals.length;
-  const quorumMet = approvedCount >= requiredQuorum;
+type Translate = (key: MessageKey, params?: Record<string, string | number>) => string;
 
-  const steps: StepItem[] = [
+function buildSteps(p: ExpenseTimelineProps, t: Translate, locale: Locale): StepItem[] {
+  const { status, amountPaise, payeeName, createdAt, submittedAt, holdReservedAt } = p;
+  const quorum = p.requiredQuorum ?? 2;
+  const approved = p.approvalsCount ?? p.approvals?.length ?? 0;
+  const submitted = status !== "draft" || submittedAt !== undefined;
+  const held = submitted && (holdReservedAt !== undefined || status !== "draft");
+  const outcome: StepItem =
+    status === "rejected"
+      ? {
+          id: "step-outcome",
+          title: t("expenseTimeline.stateRejected"),
+          description: t("expenseTimeline.stateRejectedDesc", {
+            reason: p.rejectionReason ?? t("expenseTimeline.noReason"),
+          }),
+          timestamp: p.rejectedAt,
+          state: "rejected",
+        }
+      : status === "expired"
+        ? {
+            id: "step-outcome",
+            title: t("expenseTimeline.stateExpired"),
+            description: t("expenseTimeline.stateExpiredDesc"),
+            timestamp: p.expiredAt,
+            state: "rejected",
+          }
+        : {
+            id: "step-outcome",
+            title: t("expenseTimeline.stateSettled"),
+            description: t("expenseTimeline.stateSettledDesc", { payee: payeeName }),
+            timestamp: p.settledAt,
+            state: status === "settled" ? "completed" : "pending",
+          };
+
+  return [
     {
       id: "step-draft",
       title: t("expenseTimeline.stateDraft"),
@@ -84,123 +99,92 @@ export function ExpenseTimeline({
       id: "step-submitted",
       title: t("expenseTimeline.stateSubmitted"),
       description: t("expenseTimeline.stateSubmittedDesc"),
-      timestamp: submittedAt ?? (isSubmitted ? createdAt : undefined),
-      state: isSubmitted ? "completed" : "pending",
+      timestamp: submittedAt ?? (submitted ? createdAt : undefined),
+      state: submitted ? "completed" : "pending",
     },
     {
       id: "step-hold",
       title: t("expenseTimeline.stateHold"),
-      description: `${t("expenseTimeline.stateHoldDesc")} (${formatInr(amountPaise)})`,
-      timestamp: holdReservedAt ?? (isHoldActive ? (submittedAt ?? createdAt) : undefined),
-      state: isHoldActive ? "completed" : "pending",
+      description: `${t("expenseTimeline.stateHoldDesc")} (${formatMoney(amountPaise, { locale, paise: "always" })})`,
+      timestamp: holdReservedAt ?? (held ? (submittedAt ?? createdAt) : undefined),
+      state: held ? "completed" : "pending",
     },
     {
       id: "step-approvals",
-      title: t("expenseTimeline.stateApprovals", {
-        approved: String(approvedCount),
-        quorum: String(requiredQuorum),
-      }),
-      description: t("expenseTimeline.stateApprovalsDesc", {
-        approved: String(approvedCount),
-        quorum: String(requiredQuorum),
-      }),
-      state: isRejected
-        ? "rejected"
-        : quorumMet
-          ? "completed"
-          : approvedCount > 0
-            ? "current"
-            : isSubmitted
+      title: t("expenseTimeline.stateApprovals", { approved, quorum }),
+      description: t("expenseTimeline.stateApprovalsDesc", { approved, quorum }),
+      state:
+        status === "rejected"
+          ? "rejected"
+          : approved >= quorum
+            ? "completed"
+            : approved > 0 || submitted
               ? "current"
               : "pending",
     },
+    outcome,
   ];
+}
 
-  if (isRejected) {
-    steps.push({
-      id: "step-outcome",
-      title: t("expenseTimeline.stateRejected"),
-      description: t("expenseTimeline.stateRejectedDesc", {
-        reason: rejectionReason ?? "No reason provided",
-      }),
-      timestamp: rejectedAt,
-      state: "rejected",
-    });
-  } else if (isExpired) {
-    steps.push({
-      id: "step-outcome",
-      title: t("expenseTimeline.stateExpired"),
-      description: t("expenseTimeline.stateExpiredDesc"),
-      timestamp: expiredAt,
-      state: "rejected",
-    });
-  } else {
-    steps.push({
-      id: "step-outcome",
-      title: t("expenseTimeline.stateSettled"),
-      description: t("expenseTimeline.stateSettledDesc", { payee: payeeName }),
-      timestamp: settledAt,
-      state: isSettled ? "completed" : "pending",
-    });
-  }
+export function ExpenseTimeline(props: ExpenseTimelineProps) {
+  const { t, locale } = useI18n();
+  const approvals = props.approvals ?? [];
+  const steps = buildSteps(props, t, locale);
 
   return (
-    <div className={cn("rounded-card border border-border bg-surface p-4", className)}>
-      <h3 className="mb-4 text-title font-semibold text-ink">{t("expenseTimeline.title")}</h3>
+    <section
+      aria-labelledby="expense-timeline-heading"
+      className={cn("flex flex-col gap-6 border-t border-rule pt-6", props.className)}
+    >
+      <h2 id="expense-timeline-heading" className="text-title text-ink">
+        {t("expenseTimeline.title")}
+      </h2>
       <ol aria-label={t("expenseTimeline.title")} className="flex flex-col">
         {steps.map((step, index) => {
           const isLast = index === steps.length - 1;
-
+          const icon = step.state === "pending" ? null : STEP_ICONS[step.state];
           return (
             <li key={step.id} className="flex gap-3">
               <div aria-hidden="true" className="flex w-6 shrink-0 flex-col items-center">
-                {step.state === "completed" && (
-                  <CheckCircleIcon className="mt-0.5 h-5 w-5 text-verified-ink" />
-                )}
-                {step.state === "current" && (
-                  <ClockIcon className="mt-0.5 h-5 w-5 text-pending-ink" />
-                )}
-                {step.state === "pending" && (
-                  <span className="mt-1 h-3.5 w-3.5 rounded-full border-2 border-border-strong bg-canvas" />
-                )}
-                {step.state === "rejected" && (
-                  <XCircleIcon className="mt-0.5 h-5 w-5 text-rejected-ink" />
+                {icon ? (
+                  <icon.Icon className={cn("mt-1 size-5", icon.tone)} strokeWidth={1.5} />
+                ) : (
+                  <span className="mt-2 size-3 rounded-full border border-border-strong bg-canvas" />
                 )}
                 {isLast ? null : (
                   <span
                     className={cn(
-                      "mt-1.5 min-h-[24px] w-0.5 flex-1",
-                      step.state === "completed" ? "bg-verified-border" : "bg-border",
+                      "mt-2 min-h-6 w-px flex-1",
+                      step.state === "completed" ? "bg-verified-ink" : "bg-rule",
                     )}
                   />
                 )}
               </div>
-              <div className={cn("min-w-0 flex-1 break-words", isLast ? "pb-0" : "pb-5")}>
-                <div className="flex flex-wrap items-center justify-between gap-1">
+              <div className={cn("min-w-0 flex-1 break-words", isLast ? "pb-0" : "pb-6")}>
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <p className="text-body font-semibold text-ink">{step.title}</p>
                   {step.timestamp ? (
-                    <time dateTime={step.timestamp} className="text-small text-ink-muted">
+                    <time dateTime={step.timestamp} className="text-caption text-ink-muted">
                       {formatTimestamp(step.timestamp, { locale })}
                     </time>
                   ) : null}
                 </div>
-                <p className="mt-0.5 text-small text-ink-muted">{step.description}</p>
-
+                <p className="mt-1 max-w-prose text-body text-ink-muted">{step.description}</p>
                 {step.id === "step-approvals" && approvals.length > 0 && (
                   <ul
-                    aria-label="Recorded approvals"
-                    className="mt-2 space-y-1 rounded border border-border-strong/40 bg-canvas p-2 text-small text-ink"
+                    aria-label={t("expenseTimeline.recordedApprovals")}
+                    className="mt-3 divide-y divide-rule rounded-control bg-sunken px-3 text-body text-ink"
                   >
-                    {approvals.map((approval) => (
+                    {approvals.map((a) => (
                       <li
-                        key={approval.approverId}
-                        className="flex items-center justify-between gap-2"
+                        key={a.approverId}
+                        className="flex flex-wrap items-baseline justify-between gap-2 py-2"
                       >
-                        <span className="font-medium">
-                          {approval.approverName ?? approval.approverId}
+                        <span className="font-medium break-words">
+                          {a.approverName ?? a.approverId}
                         </span>
-                        <time dateTime={approval.approvedAt} className="text-small text-ink-muted">
-                          {formatTimestamp(approval.approvedAt, { locale })}
+                        <time dateTime={a.approvedAt} className="text-caption text-ink-muted">
+                          {formatTimestamp(a.approvedAt, { locale })}
                         </time>
                       </li>
                     ))}
@@ -211,6 +195,6 @@ export function ExpenseTimeline({
           );
         })}
       </ol>
-    </div>
+    </section>
   );
 }
