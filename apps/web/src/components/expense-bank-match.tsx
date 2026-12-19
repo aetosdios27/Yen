@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useI18n } from "../i18n";
 import { getApiClient } from "../lib/api-client";
 import { useProductSession } from "../lib/product-session";
-import { Button } from "./button";
+import { Button } from "./ui/button";
 
 export function ExpenseBankMatch({
   fundId,
@@ -49,25 +49,47 @@ export function ExpenseBankMatch({
   }
 
   return (
-    <form onSubmit={submit} className="flex flex-col gap-3 border-t border-rule pt-4">
-      <h2 className="text-title font-semibold">{t("bankMatch.title")}</h2>
-      <p className="text-small text-ink-muted">{t("bankMatch.description")}</p>
-      <label htmlFor="bank-statement">{t("bankMatch.file")}</label>
+    <form onSubmit={submit} className="flex flex-col gap-4 border-t border-rule pt-6">
+      <h2 className="text-title text-ink">{t("bankMatch.title")}</h2>
+      <p className="max-w-prose text-body text-ink-muted">{t("bankMatch.description")}</p>
+      <label htmlFor="bank-statement" className="text-body font-medium text-ink">
+        {t("bankMatch.file")}
+      </label>
       <input
         id="bank-statement"
         type="file"
         accept=".csv,text/csv"
         required
         disabled={state === "saving"}
+        aria-describedby="bank-statement-hint"
+        className="tap-target w-full min-w-0 rounded-control border border-border-strong bg-canvas px-3 py-2 text-body text-ink file:mr-3 file:rounded-control file:border-0 file:bg-primary-subtle file:px-3 file:py-1 file:text-body file:font-medium file:text-ink"
         onChange={(event) => {
           setFile(event.target.files?.[0] ?? null);
           setKey(crypto.randomUUID());
           setState("idle");
         }}
       />
-      {state === "error" ? <p role="alert">{t("bankMatch.error")}</p> : null}
-      {state === "unmatched" ? <p role="status">{t("bankMatch.unmatched")}</p> : null}
-      <Button type="submit" disabled={!file || state === "saving"}>
+      <p id="bank-statement-hint" className="text-body text-ink-muted">
+        {t("bankMatch.fileHint")}
+      </p>
+      {state === "error" ? (
+        <p role="alert" className="text-body font-medium text-danger">
+          {t("bankMatch.error")}
+        </p>
+      ) : null}
+      {state === "unmatched" ? (
+        <p
+          role="status"
+          className="rounded-control bg-unmatched-bg p-3 text-body text-unmatched-ink"
+        >
+          {t("bankMatch.unmatched")}
+        </p>
+      ) : null}
+      <Button
+        type="submit"
+        disabled={!file || state === "saving"}
+        className="w-full sm:w-auto sm:self-start"
+      >
         {t(state === "saving" ? "bankMatch.saving" : "bankMatch.submit")}
       </Button>
     </form>

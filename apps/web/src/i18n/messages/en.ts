@@ -602,6 +602,7 @@ export const en = {
     description:
       "Approval reserves money; it does not prove payment. Upload the bank CSV after the transfer. Only a matching bank debit marks the expense paid.",
     file: "Bank statement CSV",
+    fileHint: "Choose a CSV bank statement file before importing.",
     submit: "Import and match statement",
     saving: "Matching statement…",
     error: "The statement could not be imported. Check the CSV and try again.",
