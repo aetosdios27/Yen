@@ -23,22 +23,29 @@ export type PublicEvidence = {
 };
 
 export type PublicVerification = {
-  readonly status: "verified" | "pending";
   readonly recordProofUrl?: string | undefined;
   readonly intervalRootHex?: string | undefined;
   readonly confirmedAt?: string | undefined;
   readonly approverCount?: number | undefined;
 };
 
+/** How far a record is proven: sealed in the public chain, matched to the bank, or neither yet. */
+export type PublicProof = "anchored" | "bank-matched" | "unverified";
+
+/** Whether a row moved money in, moved it out, records a request amount, or carries no amount. */
+export type PublicFlow = "in" | "out" | "request" | "none";
+
 export type PublicTimelineEntry = {
   readonly id: string;
-  readonly type: "donation" | "expense" | "refund";
+  readonly type: "donation" | "expense" | "refund" | "alert";
   readonly title: string;
   readonly description?: string | undefined;
   readonly amount: Paise;
+  readonly flow: PublicFlow;
   readonly dateTime: string;
   readonly category?: SpendingCategoryId | undefined;
-  readonly status: "verified" | "pending";
+  readonly proof: PublicProof;
+  readonly severity?: "info" | "warning" | "critical" | undefined;
   readonly donorName?: string | undefined;
   readonly evidence?: PublicEvidence | undefined;
   readonly verification?: PublicVerification | undefined;

@@ -530,6 +530,11 @@ export const en = {
     iosClose: "Close instructions",
   },
   fund: {
+    proofAnchored: "Sealed in the public record",
+    proofBankMatched: "Matched to the bank statement",
+    proofUnverified: "Waiting for a bank match",
+    alertItem: "Needs attention",
+    requestAmount: "Requested {amount}",
     refundItem: "Refund",
     refundDetail: "Donation refunded",
     title: "Public fund",

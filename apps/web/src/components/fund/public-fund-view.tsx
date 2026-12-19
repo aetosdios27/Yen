@@ -1,4 +1,5 @@
 "use client";
+// The explainer dialog opens in the browser.
 
 import { useState } from "react";
 import { useI18n } from "../../i18n";
@@ -27,7 +28,7 @@ export function PublicFundView({ fund, className }: PublicFundViewProps) {
       {fund.dataAsOf === undefined ? null : (
         <p
           role="status"
-          className="rounded-card border-2 border-pending-border bg-pending-bg p-4 text-small text-pending-ink"
+          className="rounded-control border border-pending-border bg-pending-bg p-4 text-body text-pending-ink"
         >
           {t("fund.savedCopy", { time: formatTimestamp(fund.dataAsOf, { locale }) })}
         </p>
@@ -35,8 +36,9 @@ export function PublicFundView({ fund, className }: PublicFundViewProps) {
 
       <MoneySummary money={fund.money} />
 
-      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(260px,1fr)]">
+      <div className="grid grid-cols-1 items-start gap-10 lg:grid-cols-3">
         <FundTimeline
+          className="min-w-0 lg:col-span-2"
           timeline={fund.timeline}
           fundId={fund.id}
           onOpenExplainer={() => setExplainerOpen(true)}

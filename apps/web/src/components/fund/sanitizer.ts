@@ -71,7 +71,7 @@ export function sanitizePublicFund(raw: RawFundRecord): PublicFund {
   const timeline: PublicTimelineEntry[] = (raw.timeline ?? []).map((entry) => {
     const amount = toPaise(entry.amount_paise);
     const category = entry.type === "expense" ? normalizeCategory(entry.category) : undefined;
-    const status = entry.status === "verified" ? "verified" : "pending";
+    const proof = entry.status === "verified" ? "anchored" : "unverified";
 
     const evidence: PublicEvidence | undefined = entry.evidence
       ? {
@@ -89,15 +89,15 @@ export function sanitizePublicFund(raw: RawFundRecord): PublicFund {
       title: entry.title ?? (entry.type === "donation" ? "Donation" : "Expense"),
       description: entry.description,
       amount,
+      flow: entry.type === "donation" ? "in" : amount > 0 ? "out" : "none",
       dateTime: entry.occurred_at ?? entry.created_at ?? new Date().toISOString(),
       category,
-      status,
+      proof,
       // Public pseudonym / display name only; phone or user ID stripped
       donorName:
         entry.donor_name ?? (entry.type === "donation" ? "Community supporter" : undefined),
       evidence,
       verification: {
-        status,
         recordProofUrl: entry.proof_url ?? `/records/proof/${entry.id}`,
         intervalRootHex: entry.merkle_root,
         confirmedAt: entry.occurred_at,

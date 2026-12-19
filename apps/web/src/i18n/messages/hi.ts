@@ -515,6 +515,11 @@ export const hi: Messages = {
     iosClose: "निर्देश बंद करें",
   },
   fund: {
+    proofAnchored: "सार्वजनिक रिकॉर्ड में सील",
+    proofBankMatched: "बैंक स्टेटमेंट से मिलान",
+    proofUnverified: "बैंक मिलान की प्रतीक्षा",
+    alertItem: "ध्यान देने की ज़रूरत",
+    requestAmount: "अनुरोधित {amount}",
     refundItem: "धन वापसी",
     refundDetail: "दान वापस किया गया",
     title: "सार्वजनिक फ़ंड",

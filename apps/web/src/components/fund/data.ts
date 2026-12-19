@@ -1,11 +1,20 @@
 import { paise } from "@yen/shared";
 import { getApiClient } from "../../lib/api-client";
+import { timelineFlow } from "./timeline-messages";
 import type {
   PublicFund,
   PublicTimelineEntry,
   SpendingCategory,
   SpendingCategoryId,
 } from "./types";
+
+/** Older timeline rows omit itemType; their fixed messages still say what moved. */
+function inferType(message: string): "donation" | "refund" | "expense" | "alert" {
+  if (message === "A donation was bank matched.") return "donation";
+  if (message === "A fund alert was raised.") return "alert";
+  if (message === "A bank-matched donation was refunded.") return "refund";
+  return "expense";
+}
 
 const VALID_CATEGORIES: readonly SpendingCategoryId[] = [
   "equipment",
@@ -74,23 +83,18 @@ export async function getPublicFund(fundId: string, cookie?: string): Promise<Pu
       breakdownRes.response.headers.get("x-yen-data-as-of") ??
       timelineRes.response.headers.get("x-yen-data-as-of");
     const timelineEntries: PublicTimelineEntry[] = (timeline?.items ?? []).map((item) => {
-      const isItemVerified = item.verified === "anchored";
+      const type = item.itemType ?? inferType(item.message);
+      const amount = item.amountPaise ? Number(item.amountPaise) : 0;
       return {
         id: item.id,
-        type:
-          item.itemType === "refund"
-            ? "refund"
-            : item.itemType === "donation"
-              ? "donation"
-              : "expense",
-        title: item.message,
+        type,
+        title: type === "alert" && item.title ? item.title : item.message,
         description: item.actorDisplayName,
-        amount: item.amountPaise ? paise(Number(item.amountPaise)) : paise(0),
+        amount: paise(amount),
+        flow: timelineFlow(type, item.message, amount),
         dateTime: item.occurredAt,
-        status: isItemVerified ? "verified" : "pending",
-        verification: {
-          status: isItemVerified ? "verified" : "pending",
-        },
+        proof: item.verified,
+        severity: item.severity,
       };
     });
 

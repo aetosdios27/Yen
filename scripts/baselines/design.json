@@ -70,19 +70,9 @@
     "count": 3
   },
   {
-    "file": "apps/web/src/components/fund/public-fund-view.tsx",
-    "rule": "arbitrary-value",
-    "count": 1
-  },
-  {
     "file": "apps/web/src/components/fund/spending-breakdown.tsx",
     "rule": "inline-style",
     "count": 1
-  },
-  {
-    "file": "apps/web/src/components/fund/verified-badge.tsx",
-    "rule": "palette-class",
-    "count": 3
   },
   {
     "file": "apps/web/src/components/ui/card.tsx",

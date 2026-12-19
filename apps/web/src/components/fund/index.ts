@@ -8,4 +8,3 @@ export * from "./public-fund-view";
 export * from "./sanitizer";
 export * from "./spending-breakdown";
 export * from "./types";
-export * from "./verified-badge";
