@@ -448,6 +448,7 @@ export const hi: Messages = {
   auth: {
     title: "साइन इन करें",
     intro: "साइन इन करने या नया खाता बनाने के लिए अपना फ़ोन नंबर दर्ज करें।",
+    stepOf: "चरण {step} / {total}",
     phoneLabel: "फ़ोन नंबर",
     phonePlaceholder: "98765 43210",
     phoneHint: "हम 6 अंकों का सत्यापन कोड भेजेंगे।",

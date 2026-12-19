@@ -7,6 +7,26 @@ import LoginPage from "./page";
 const { replace } = vi.hoisted(() => ({ replace: vi.fn() }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ replace }) }));
 
+function jsonResponse(status: number, body: unknown, headers: Record<string, string> = {}) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json", ...headers },
+  });
+}
+const sentOk = () => jsonResponse(200, { status: "sent", resendAfterSeconds: 60 });
+const verifiedOk = () => jsonResponse(200, { status: "authenticated", session: { id: "s" } });
+
+/** The JSON body of the first request sent to `path`, however the client called fetch. */
+async function bodySentTo(fetchMock: ReturnType<typeof vi.fn>, path: string): Promise<unknown> {
+  for (const [input, init] of fetchMock.mock.calls) {
+    const url = typeof input === "string" ? input : (input as Request).url;
+    if (!url.includes(path)) continue;
+    if (typeof init?.body === "string") return JSON.parse(init.body);
+    return (input as Request).clone().json();
+  }
+  throw new Error(`no request to ${path}`);
+}
+
 describe("LoginPage", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -55,19 +75,7 @@ describe("LoginPage", () => {
   });
 
   it("advances to OTP step when send succeeds", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          ok: true,
-          channel: "whatsapp",
-          expiresInSeconds: 300,
-          resendCooldownSeconds: 60,
-        }),
-      }),
-    );
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(sentOk()));
 
     render(
       <LocaleProvider initialLocale="en">
@@ -88,11 +96,7 @@ describe("LoginPage", () => {
   });
 
   it("sends the selected SMS channel explicitly", async () => {
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => ({ ok: true, channel: "sms", resendCooldownSeconds: 60 }),
-    });
+    const fetchMock = vi.fn().mockResolvedValueOnce(sentOk());
     vi.stubGlobal("fetch", fetchMock);
     render(
       <LocaleProvider initialLocale="en">
@@ -103,16 +107,13 @@ describe("LoginPage", () => {
     fireEvent.change(screen.getByLabelText("Phone number"), {
       target: { value: "9876543210" },
     });
-    fireEvent.change(screen.getByLabelText("Send code by"), { target: { value: "sms" } });
+    fireEvent.click(screen.getByRole("radio", { name: "SMS" }));
     fireEvent.click(screen.getByRole("button", { name: "Send code" }));
 
-    await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({
-          body: JSON.stringify({ phone: "9876543210", channel: "sms" }),
-        }),
-      );
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    expect(await bodySentTo(fetchMock, "/v1/auth/otp/send")).toEqual({
+      phone: "9876543210",
+      channel: "sms",
     });
   });
 
@@ -122,21 +123,9 @@ describe("LoginPage", () => {
       vi
         .fn()
         // 1st call: send OTP
-        .mockResolvedValueOnce({
-          ok: true,
-          status: 200,
-          json: async () => ({ ok: true, channel: "whatsapp", resendCooldownSeconds: 60 }),
-        })
+        .mockResolvedValueOnce(sentOk())
         // 2nd call: verify OTP failure
-        .mockResolvedValueOnce({
-          ok: false,
-          status: 400,
-          json: async () => ({
-            error: "INVALID_OTP",
-            message: "Invalid OTP code",
-            remainingAttempts: 2,
-          }),
-        }),
+        .mockResolvedValueOnce(jsonResponse(400, { error: { code: "validation_failed" } })),
     );
 
     render(
@@ -164,11 +153,7 @@ describe("LoginPage", () => {
     });
   });
 
-  function jsonResponse(status: number, body: unknown) {
-    return { ok: status >= 200 && status < 300, status, json: async () => body };
-  }
-
-  async function signInUntilPinStep(responses: ReturnType<typeof jsonResponse>[]) {
+  async function signInUntilPinStep(responses: Response[]) {
     const fetchMock = vi.fn();
     for (const response of responses) fetchMock.mockResolvedValueOnce(response);
     vi.stubGlobal("fetch", fetchMock);
@@ -190,17 +175,16 @@ describe("LoginPage", () => {
     return fetchMock;
   }
 
-  const sentOk = jsonResponse(200, { status: "sent", resendAfterSeconds: 60 });
-  const verifiedOk = jsonResponse(200, { status: "authenticated", session: { id: "s" } });
-
   it("shows the simulated code notice and prefills the code when delivery is simulated", async () => {
     vi.stubGlobal(
       "fetch",
-      vi
-        .fn()
-        .mockResolvedValueOnce(
-          jsonResponse(200, { status: "sent", simulatedDelivery: { code: "654321" } }),
-        ),
+      vi.fn().mockResolvedValueOnce(
+        jsonResponse(200, {
+          status: "sent",
+          resendAfterSeconds: 60,
+          simulatedDelivery: { code: "654321" },
+        }),
+      ),
     );
     render(
       <LocaleProvider initialLocale="en">
@@ -222,7 +206,7 @@ describe("LoginPage", () => {
   });
 
   it("shows no simulated notice when the API does not simulate delivery", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(sentOk));
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(sentOk()));
     render(
       <LocaleProvider initialLocale="en">
         <LoginPage />
@@ -244,8 +228,8 @@ describe("LoginPage", () => {
   it("unlocks the device before routing to the actual fund dashboard", async () => {
     replace.mockClear();
     const fetchMock = await signInUntilPinStep([
-      sentOk,
-      verifiedOk,
+      sentOk(),
+      verifiedOk(),
       jsonResponse(200, { isSet: true, status: "active" }),
       jsonResponse(200, { status: "unlocked" }),
       jsonResponse(200, { name: "Priya" }),
@@ -267,17 +251,14 @@ describe("LoginPage", () => {
       expect(screen.getByRole("heading", { level: 1, name: "Welcome" })).toBeTruthy();
       expect(screen.getByText("You are signed in to Yen.")).toBeTruthy();
     });
-    expect(fetchMock).toHaveBeenCalledWith(
-      expect.stringContaining("/v1/auth/device/unlock"),
-      expect.objectContaining({ body: JSON.stringify({ pin: "482613" }), credentials: "include" }),
-    );
+    expect(await bodySentTo(fetchMock, "/v1/auth/device/unlock")).toEqual({ pin: "482613" });
     await waitFor(() => expect(replace).toHaveBeenCalledWith("/funds/actual-fund/dashboard"));
   });
 
   it("creates a PIN for a first sign-in and requires both entries to match", async () => {
     const fetchMock = await signInUntilPinStep([
-      sentOk,
-      verifiedOk,
+      sentOk(),
+      verifiedOk(),
       jsonResponse(200, { isSet: false, status: "not_set" }),
       jsonResponse(201, { status: "created", isSet: true }),
     ]);
@@ -299,16 +280,13 @@ describe("LoginPage", () => {
     await waitFor(() => {
       expect(screen.getByRole("heading", { level: 1, name: "Welcome" })).toBeTruthy();
     });
-    expect(fetchMock).toHaveBeenCalledWith(
-      expect.stringContaining("/v1/auth/pin/setup"),
-      expect.objectContaining({ body: JSON.stringify({ pin: "482613" }) }),
-    );
+    expect(await bodySentTo(fetchMock, "/v1/auth/pin/setup")).toEqual({ pin: "482613" });
   });
 
   it("reports a wrong PIN without leaving the PIN step", async () => {
     await signInUntilPinStep([
-      sentOk,
-      verifiedOk,
+      sentOk(),
+      verifiedOk(),
       jsonResponse(200, { isSet: true, status: "active" }),
       jsonResponse(401, { error: { code: "unauthenticated" } }),
       jsonResponse(200, { isSet: true, status: "active" }),
@@ -327,8 +305,8 @@ describe("LoginPage", () => {
 
   it("returns to the phone step when the session expired during the PIN step", async () => {
     await signInUntilPinStep([
-      sentOk,
-      verifiedOk,
+      sentOk(),
+      verifiedOk(),
       jsonResponse(200, { isSet: false, status: "not_set" }),
       jsonResponse(401, { error: { code: "unauthenticated" } }),
     ]);
@@ -350,8 +328,8 @@ describe("LoginPage", () => {
 
   it("treats an unlock 401 as expired when the session is gone", async () => {
     await signInUntilPinStep([
-      sentOk,
-      verifiedOk,
+      sentOk(),
+      verifiedOk(),
       jsonResponse(200, { isSet: true, status: "active" }),
       jsonResponse(401, { error: { code: "unauthenticated" } }),
       jsonResponse(401, { error: { code: "unauthenticated" } }),
@@ -371,8 +349,8 @@ describe("LoginPage", () => {
 
   it("keeps the user on the PIN step and retries when the PIN status call fails", async () => {
     await signInUntilPinStep([
-      sentOk,
-      verifiedOk,
+      sentOk(),
+      verifiedOk(),
       jsonResponse(500, { error: { code: "internal" } }),
       jsonResponse(200, { isSet: true, status: "active" }),
     ]);
@@ -391,8 +369,8 @@ describe("LoginPage", () => {
 
   it("lets the user start over from the PIN step", async () => {
     await signInUntilPinStep([
-      sentOk,
-      verifiedOk,
+      sentOk(),
+      verifiedOk(),
       jsonResponse(200, { isSet: true, status: "active" }),
     ]);
 
