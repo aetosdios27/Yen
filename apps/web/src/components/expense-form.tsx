@@ -3,10 +3,15 @@
 import { formatInr, type Paise, toPaise } from "@yen/shared";
 import { type FormEvent, useState } from "react";
 import { useI18n } from "../i18n";
+import { BillUploadError } from "../lib/expense-attempt";
 import { Button } from "./button";
 import { cn } from "./cn";
 import { ALLOWED_MIME_TYPES, MAX_FILE_SIZE_BYTES } from "./evidence-upload";
 import { Input } from "./input";
+
+function isAllowedBill(file: File) {
+  return ALLOWED_MIME_TYPES.some((type) => type === file.type) && file.size <= MAX_FILE_SIZE_BYTES;
+}
 
 const UPI_REGEX = /^[\w.-]+@[\w.-]+$/;
 
@@ -18,13 +23,8 @@ export interface ExpenseFormValues {
   receiptRef?: string | undefined;
 }
 
-export interface ValidatedExpenseSubmission {
+export interface ValidatedExpenseSubmission extends ExpenseFormValues {
   amountPaise: Paise;
-  amountRupees: string;
-  payeeName: string;
-  payeeUpi: string;
-  purpose: string;
-  receiptRef?: string | undefined;
   receiptFile?: File | undefined;
 }
 
@@ -46,7 +46,6 @@ interface FormErrors {
 }
 
 export function ExpenseForm({
-  fundId: _fundId,
   spendableBalancePaise,
   onSubmit,
   onCancel,
@@ -65,7 +64,7 @@ export function ExpenseForm({
   const [receiptFile, setReceiptFile] = useState<File | undefined>(undefined);
   const [errors, setErrors] = useState<FormErrors>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<Error | null>(null);
   const [validatedPaise, setValidatedPaise] = useState<Paise | null>(null);
 
   const validate = (): { isValid: boolean; paiseAmount: Paise | null; fieldErrors: FormErrors } => {
@@ -107,11 +106,7 @@ export function ExpenseForm({
       fieldErrors.purpose = t("expenseForm.purposeError");
     }
 
-    if (
-      receiptFile &&
-      (!(ALLOWED_MIME_TYPES as readonly string[]).includes(receiptFile.type) ||
-        receiptFile.size > MAX_FILE_SIZE_BYTES)
-    ) {
+    if (receiptFile && !isAllowedBill(receiptFile)) {
       fieldErrors.receiptFile = t("expenseForm.billFileError");
     }
 
@@ -129,12 +124,13 @@ export function ExpenseForm({
 
     if (result.isValid && result.paiseAmount !== null) {
       setValidatedPaise(result.paiseAmount);
+      setSubmitError(null);
       setStep("review");
     }
   };
 
   const handleFinalSubmit = async () => {
-    if (validatedPaise === null) return;
+    if (validatedPaise === null || isSubmitting) return;
     setIsSubmitting(true);
     setSubmitError(null);
     try {
@@ -148,7 +144,7 @@ export function ExpenseForm({
         receiptFile,
       });
     } catch (error) {
-      setSubmitError(error instanceof Error ? error.message : t("expenseForm.submitFailed"));
+      setSubmitError(error instanceof Error ? error : new Error(t("expenseForm.submitFailed")));
     } finally {
       setIsSubmitting(false);
     }
@@ -202,7 +198,9 @@ export function ExpenseForm({
 
         {submitError ? (
           <p role="alert" className="text-small font-semibold text-danger">
-            {submitError}
+            {submitError instanceof BillUploadError
+              ? t("expenseForm.billUploadFailed")
+              : submitError.message}
           </p>
         ) : null}
 

@@ -8,7 +8,8 @@ import {
   parseOrgId,
   parsePseudonymId,
 } from "@yen/shared";
-import type { Sql } from "./client.js";
+import type { Sql, TransactionSql } from "./client.js";
+import { seedExpenses } from "./dev-seed-expenses.js";
 import { type AppendEventInput, appendEvent } from "./events.js";
 import { LEDGER_SCHEMA_SQL } from "./ledger-schema.js";
 import { migrate } from "./migrate.js";
@@ -27,7 +28,7 @@ export interface DevSeedUser {
 export interface DevSeedExpense {
   readonly id: string;
   readonly fundId: string;
-  readonly requesterId: string;
+  readonly requesterId: `psn_${string}`;
   readonly amountPaise: Paise;
   readonly description: string;
   readonly recipientRef: string;
@@ -135,27 +136,6 @@ export async function ensureDevTables(sql: Sql): Promise<void> {
     CREATE INDEX IF NOT EXISTS sessions_user_id_idx ON sessions(user_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS sessions_token_hash_idx ON sessions(token_hash);
 
-    CREATE TABLE IF NOT EXISTS expense_requests (
-      id uuid PRIMARY KEY,
-      fund_id uuid NOT NULL REFERENCES funds(id),
-      requester_id uuid NOT NULL REFERENCES users(id),
-      amount_paise bigint NOT NULL CHECK (amount_paise > 0),
-      description text NOT NULL,
-      recipient_ref text NOT NULL,
-      status text NOT NULL CHECK (status IN ('draft', 'submitted', 'approved', 'rejected', 'expired', 'paid', 'reconciled')),
-      hold_id uuid,
-      approvals jsonb NOT NULL DEFAULT '[]'::jsonb,
-      evidence jsonb NOT NULL DEFAULT '[]'::jsonb,
-      bank_transaction_id uuid,
-      submitted_at timestamptz,
-      approved_at timestamptz,
-      paid_at timestamptz,
-      created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
-    );
-    CREATE INDEX IF NOT EXISTS expense_requests_fund_id_idx ON expense_requests(fund_id);
-    CREATE INDEX IF NOT EXISTS expense_requests_requester_id_idx ON expense_requests(requester_id);
-
     CREATE TABLE IF NOT EXISTS donation_pledges (
       id uuid PRIMARY KEY,
       fund_id uuid NOT NULL REFERENCES funds(id),
@@ -178,6 +158,13 @@ export async function seedDevDatabase(sql: Sql): Promise<DevSeedResult> {
   // Ensure supplemental dev tables with indexed foreign keys exist
   await ensureDevTables(sql);
 
+  return sql.begin(async (tx) => {
+    await tx`SELECT pg_advisory_xact_lock(hashtext(${SEED_CONSTANTS.fundId}))`;
+    return seedDevRecords(tx);
+  });
+}
+
+async function seedDevRecords(sql: TransactionSql): Promise<DevSeedResult> {
   const C = SEED_CONSTANTS;
 
   const usersData: DevSeedUser[] = [
@@ -248,14 +235,7 @@ export async function seedDevDatabase(sql: Sql): Promise<DevSeedResult> {
     await sql`
       INSERT INTO users (id, phone, display_name, locale)
       VALUES (${u.id}, ${u.phone}, ${u.displayName}, ${u.locale})
-      ON CONFLICT (id) DO UPDATE
-      SET phone = EXCLUDED.phone, display_name = EXCLUDED.display_name, locale = EXCLUDED.locale
-    `;
-
-    await sql`
-      INSERT INTO pseudonyms (pseudonym_id, user_id)
-      VALUES (${u.pseudonymId}, ${u.id})
-      ON CONFLICT (pseudonym_id) DO NOTHING
+      ON CONFLICT (id) DO NOTHING
     `;
 
     const tokenHash = createHash("sha256").update(u.sessionToken).digest("hex");
@@ -282,8 +262,7 @@ export async function seedDevDatabase(sql: Sql): Promise<DevSeedResult> {
   await sql`
     INSERT INTO orgs (id, name, legal_form, owner_id)
     VALUES (${orgData.id}, ${orgData.name}, ${orgData.legalForm}, ${orgData.ownerId})
-    ON CONFLICT (id) DO UPDATE
-    SET name = EXCLUDED.name, legal_form = EXCLUDED.legal_form, owner_id = EXCLUDED.owner_id
+    ON CONFLICT (id) DO NOTHING
   `;
 
   // 3. Insert Active Fund with Payee VPA and UPI details
@@ -318,10 +297,7 @@ export async function seedDevDatabase(sql: Sql): Promise<DevSeedResult> {
       ${fundData.visibilityTier}, ${sql.json(fundPolicy)}, ${fundData.status},
       ${fundData.upiVpa}, ${fundData.upiPayeeName}
     )
-    ON CONFLICT (id) DO UPDATE
-    SET title = EXCLUDED.title, target_paise = EXCLUDED.target_paise,
-        visibility_tier = EXCLUDED.visibility_tier, policy_json = EXCLUDED.policy_json,
-        status = EXCLUDED.status, payee_vpa = EXCLUDED.payee_vpa, payee_name = EXCLUDED.payee_name
+    ON CONFLICT (id) DO NOTHING
   `;
 
   // 4. Insert Memberships
@@ -329,7 +305,15 @@ export async function seedDevDatabase(sql: Sql): Promise<DevSeedResult> {
     await sql`
       INSERT INTO memberships (fund_id, user_id, role, status)
       VALUES (${fundData.id}, ${u.id}, ${u.role}, 'active')
-      ON CONFLICT (fund_id, user_id, role) DO UPDATE SET status = 'active'
+      ON CONFLICT (fund_id, user_id, role) DO NOTHING
+    `;
+  }
+
+  for (const user of usersData) {
+    await sql`
+      INSERT INTO fund_pseudonyms (pseudonym_id, user_id, fund_id)
+      VALUES (${user.pseudonymId}, ${user.id}, ${fundData.id})
+      ON CONFLICT (user_id, fund_id) DO NOTHING
     `;
   }
 
@@ -375,8 +359,7 @@ export async function seedDevDatabase(sql: Sql): Promise<DevSeedResult> {
         ${d.id}, ${d.fundId}, ${d.amountPaise}, ${d.utr}, ${d.donorDisplayName},
         ${d.donorContact}, ${d.status}, ${d.verifiedAt}::timestamptz
       )
-      ON CONFLICT (id) DO UPDATE
-      SET status = EXCLUDED.status, verified_at = EXCLUDED.verified_at
+      ON CONFLICT (id) DO NOTHING
     `;
   }
 
@@ -399,10 +382,11 @@ export async function seedDevDatabase(sql: Sql): Promise<DevSeedResult> {
   }
 
   // 6. Insert 3 Expense Requests (1 approved with evidence, 1 pending approval, 1 paid)
+  const requesterActor = `psn_${C.treasurerPseudonymId}` as const;
   const exp1: DevSeedExpense = {
     id: C.expense1ApprovedId,
     fundId: fundData.id,
-    requesterId: C.treasurerUserId,
+    requesterId: requesterActor,
     amountPaise: paise(7500000), // ₹75,000
     description: "RoboCup 2026 Asia - High-torque brushless motor set & ESCs",
     recipientRef: "Robu.in Innovation Labs (Vendor)",
@@ -414,7 +398,7 @@ export async function seedDevDatabase(sql: Sql): Promise<DevSeedResult> {
   const exp2: DevSeedExpense = {
     id: C.expense2PendingId,
     fundId: fundData.id,
-    requesterId: C.treasurerUserId,
+    requesterId: requesterActor,
     amountPaise: paise(2500000), // ₹25,000
     description: "LiPo battery packs and safety charging station",
     recipientRef: "Tanotis Electronic Systems (Vendor)",
@@ -424,7 +408,7 @@ export async function seedDevDatabase(sql: Sql): Promise<DevSeedResult> {
   const exp3: DevSeedExpense = {
     id: C.expense3PaidId,
     fundId: fundData.id,
-    requesterId: C.treasurerUserId,
+    requesterId: requesterActor,
     amountPaise: paise(3500000), // ₹35,000
     description: "RoboCup Asia Pacific 2026 Team Registration Fee",
     recipientRef: "RoboCup Asia Pacific Federation",
@@ -436,68 +420,6 @@ export async function seedDevDatabase(sql: Sql): Promise<DevSeedResult> {
   };
 
   const expensesData: readonly DevSeedExpense[] = [exp1, exp2, exp3];
-
-  await sql`
-    INSERT INTO expense_requests (
-      id, fund_id, requester_id, amount_paise, description, recipient_ref, status,
-      approvals, evidence, submitted_at, approved_at, paid_at, bank_transaction_id
-    ) VALUES
-    (
-      ${exp1.id}, ${fundData.id}, ${exp1.requesterId},
-      ${BigInt(exp1.amountPaise)}, ${exp1.description},
-      ${exp1.recipientRef}, 'approved',
-      ${sql.json([
-        { approverId: `psn_${C.approver1PseudonymId}`, approvedAt: "2026-01-18T11:00:00.000Z" },
-        { approverId: `psn_${C.approver2PseudonymId}`, approvedAt: "2026-01-18T11:30:00.000Z" },
-      ])},
-      ${sql.json([
-        {
-          evidenceId: C.evidence1Id,
-          contentSha256: exp1.contentSha256,
-          filename: "motors_invoice.pdf",
-        },
-      ])},
-      '2026-01-17T09:00:00.000Z'::timestamptz,
-      '2026-01-18T11:30:00.000Z'::timestamptz,
-      NULL,
-      NULL
-    ),
-    (
-      ${exp2.id}, ${fundData.id}, ${exp2.requesterId},
-      ${BigInt(exp2.amountPaise)}, ${exp2.description},
-      ${exp2.recipientRef}, 'submitted',
-      '[]'::jsonb,
-      '[]'::jsonb,
-      '2026-01-22T14:30:00.000Z'::timestamptz,
-      NULL,
-      NULL,
-      NULL
-    ),
-    (
-      ${exp3.id}, ${fundData.id}, ${exp3.requesterId},
-      ${BigInt(exp3.amountPaise)}, ${exp3.description},
-      ${exp3.recipientRef}, 'paid',
-      ${sql.json([
-        { approverId: `psn_${C.approver1PseudonymId}`, approvedAt: "2026-01-10T12:00:00.000Z" },
-        { approverId: `psn_${C.approver2PseudonymId}`, approvedAt: "2026-01-10T14:00:00.000Z" },
-      ])},
-      ${sql.json([
-        {
-          evidenceId: C.evidence2Id,
-          contentSha256: exp3.contentSha256,
-          filename: "registration_receipt.pdf",
-        },
-      ])},
-      '2026-01-09T10:00:00.000Z'::timestamptz,
-      '2026-01-10T14:00:00.000Z'::timestamptz,
-      '2026-01-11T16:00:00.000Z'::timestamptz,
-      ${C.bankTx4PaidExpenseId}
-    )
-    ON CONFLICT (id) DO UPDATE
-    SET status = EXCLUDED.status, approvals = EXCLUDED.approvals,
-        evidence = EXCLUDED.evidence, paid_at = EXCLUDED.paid_at,
-        bank_transaction_id = EXCLUDED.bank_transaction_id
-  `;
 
   // 7. Konto Ledger Double-Entry Records
   const { bankAccountId, donationsAccountId, expensesAccountId, pendingSpendAccountId } = C;
@@ -534,6 +456,8 @@ export async function seedDevDatabase(sql: Sql): Promise<DevSeedResult> {
       ('01940000-0000-7000-8000-0000000000e4', ${journal2Id}, ${bankAccountId}, -3500000)
     ON CONFLICT (id) DO NOTHING
   `;
+
+  await seedExpenses(sql, expensesData);
 
   // 8. Chained Append-Only Event Log
   // Check if fund events have already been seeded to maintain append-only immutability
@@ -697,8 +621,8 @@ export async function seedDevDatabase(sql: Sql): Promise<DevSeedResult> {
         fundId,
         type: "expense.approved",
         version: 1,
-        actor: approver1Actor,
-        occurredAt: "2026-01-10T14:00:00.000Z",
+        actor: approver2Actor,
+        occurredAt: "2026-01-11T14:00:00.000Z",
         payload: { expense_id: asExpenseId(C.expense3PaidId) },
       },
       {
@@ -747,8 +671,8 @@ export async function seedDevDatabase(sql: Sql): Promise<DevSeedResult> {
         fundId,
         type: "expense.approved",
         version: 1,
-        actor: approver1Actor,
-        occurredAt: "2026-01-18T11:00:00.000Z",
+        actor: approver2Actor,
+        occurredAt: "2026-01-19T11:30:00.000Z",
         payload: { expense_id: asExpenseId(C.expense1ApprovedId) },
       },
       {

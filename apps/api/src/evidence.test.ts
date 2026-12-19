@@ -1,6 +1,9 @@
 import crypto from "node:crypto";
 import { createServer } from "node:net";
 import type { AppendEventInput, StoredFundEvent } from "@yen/db";
+import { parsePseudonymId } from "@yen/eventlog";
+import { createDraftRequest, InMemoryExpenseStore } from "@yen/ledger";
+import { paise } from "@yen/shared";
 import { describe, expect, it, vi } from "vitest";
 import { createApp } from "./app.js";
 import { checkEvidenceIntegrity, runEvidenceIntegrityJob } from "./integrity-job.js";
@@ -42,6 +45,9 @@ async function evidenceRequest(
   return app.request(input, { ...init, headers });
 }
 
+const expenseStores = new WeakMap<ReturnType<typeof createApp>, InMemoryExpenseStore>();
+const requesterId = parsePseudonymId("psn_00000000-0000-4000-8000-000000000001");
+
 function createTestApp(
   options: {
     clock?: number;
@@ -57,7 +63,10 @@ function createTestApp(
   const storageAdapter = options.storageAdapter ?? new MemoryStorageAdapter();
   const virusScanner = options.virusScanner ?? new MemoryVirusScannerAdapter();
   const evidenceStore = options.evidenceStore ?? new MemoryEvidenceStore();
+  const expenseStore = new InMemoryExpenseStore();
   const app = createApp({
+    expenseStore,
+    actorForUser: async () => requesterId,
     principal: FUND_OWNER,
     idGenerator: () => `00000000-0000-4000-8000-${String(seq++).padStart(12, "0")}`,
     clock: () => options.clock ?? 1700000000000,
@@ -72,10 +81,14 @@ function createTestApp(
       },
     },
   });
+  expenseStores.set(app, expenseStore);
   return { app, loggedEntries, storageAdapter, virusScanner, evidenceStore };
 }
 
-async function createTestFund(app: ReturnType<typeof createApp>) {
+async function createTestFund(
+  app: ReturnType<typeof createApp>,
+  ids = [EXPENSE_ID_1, EXPENSE_ID_2],
+) {
   const res = await app.request("/v1/funds", {
     method: "POST",
     headers: {
@@ -91,16 +104,29 @@ async function createTestFund(app: ReturnType<typeof createApp>) {
   });
   expect(res.status).toBe(201);
   const fund = (await res.json()) as { id: string };
+  const store = expenseStores.get(app);
+  if (!store) throw new Error("Missing expense fixture store");
+  for (const id of ids) {
+    await store.save(
+      createDraftRequest({
+        id,
+        fundId: fund.id,
+        requesterId,
+        amountPaise: paise(10000),
+        description: "Solar supplies",
+        recipientRef: "solar@bank",
+        evidence: [],
+        supersedesId: null,
+        createdAt: new Date().toISOString(),
+      }),
+    );
+  }
   return fund.id;
 }
 
 describe("Evidence Upload API Endpoint", () => {
   it("rejects uploads when the app has no malware scanner configured", async () => {
-    const app = createApp({
-      principal: FUND_OWNER,
-      policy: devPolicy,
-      virusScanner: new UnconfiguredVirusScannerAdapter(),
-    });
+    const { app } = createTestApp({ virusScanner: new UnconfiguredVirusScannerAdapter() });
     const fundId = await createTestFund(app);
     const form = new FormData();
     form.append("file", new File([VALID_PDF_BYTES], "invoice.pdf", { type: "application/pdf" }));
@@ -489,8 +515,8 @@ describe("Evidence Upload API Endpoint", () => {
 
   it("strictly enforces cross-fund isolation for duplicate detection without disclosure of other fund", async () => {
     const { app } = createTestApp();
-    const fundA = await createTestFund(app);
-    const fundB = await createTestFund(app);
+    const fundA = await createTestFund(app, [EXPENSE_ID_1]);
+    const fundB = await createTestFund(app, [EXPENSE_ID_2]);
 
     const identicalBytes = new Uint8Array([
       0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x0a, 0x99,

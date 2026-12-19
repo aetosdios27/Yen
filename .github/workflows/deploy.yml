@@ -31,6 +31,7 @@ defaults:
 # OIDC token for temporary credentials through scripts/deploy-api.sh. No
 # long-lived cloud credentials are stored in GitHub Secrets.
 env:
+  ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
   DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true && '1' || '' }}
 
 jobs:
@@ -70,7 +71,6 @@ jobs:
         env:
           OIDC_ROLE_ARN: ${{ vars.OIDC_ROLE_ARN }}
           AWS_REGION: ${{ vars.AWS_REGION }}
-          ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
           GIT_SHA: ${{ github.sha }}
           SENTRY_RELEASE: ${{ github.sha }}
         run: bash scripts/deploy-api.sh image "$GIT_SHA"

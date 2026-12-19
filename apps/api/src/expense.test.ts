@@ -8,7 +8,7 @@ import {
 import { paise } from "@yen/shared";
 import { describe, expect, it, vi } from "vitest";
 import { createApp } from "./app.js";
-import type { AppDependencies } from "./dependencies.js";
+import { type AppDependencies, MemoryFundStore } from "./dependencies.js";
 import {
   MemoryActionTokenStore,
   MemoryPinNotificationService,
@@ -232,6 +232,15 @@ describe("Expense Requests API Routes (YEN-30)", () => {
     const created = await json(createRes);
     expect(created.status).toBe("draft");
 
+    const detail = `/v1/funds/${FUND_ID}/expenses/${created.id}`;
+    const approver = setup({ expenseStore, principal: APPROVER_1 }).app;
+    const permissions = async (viewer: typeof app) => {
+      const response = await viewer.request(req("GET", detail));
+      expect(response.status).toBe(200);
+      return (await json(response)).viewerPermissions;
+    };
+    const neither = { canApprove: false, canReject: false };
+    expect(await permissions(approver)).toEqual(neither);
     // 2. Submit (creates ledger hold)
     const submitRes = await app.request(
       req(
@@ -286,6 +295,30 @@ describe("Expense Requests API Routes (YEN-30)", () => {
     );
     expect(selfAppRes.status).toBe(403);
 
+    expect(await permissions(approver)).toEqual({ canApprove: true, canReject: true });
+    for (const role of ["donor", "treasurer", "owner"] as const) {
+      const viewer =
+        role === "owner"
+          ? app
+          : setup({ expenseStore, principal: { id: APPROVER_1.id, role } }).app;
+      if (role === "donor") {
+        // Default fund policy uses members visibility, so a donor cannot read detail (404) or decide (403).
+        expect((await viewer.request(req("GET", detail))).status).toBe(404);
+      } else {
+        expect(await permissions(viewer)).toEqual(neither);
+      }
+      for (const action of ["approve", "reject"]) {
+        const response = await viewer.request(
+          req(
+            "POST",
+            `${detail}/${action}`,
+            action === "reject" ? { reason: "policy", pin: "482915" } : { pin: "482915" },
+            `denied-${role}-${action}`,
+          ),
+        );
+        expect(response.status).toBe(403);
+      }
+    }
     // Approvers sign using approver principals on the same app/store
     const approver1Setup = setup({ principal: APPROVER_1, expenseStore });
     const app1 = approver1Setup.app;
@@ -304,6 +337,19 @@ describe("Expense Requests API Routes (YEN-30)", () => {
     const app1Body = await json(app1Res);
     expect(app1Body.status).toBe("submitted"); // Quorum is 2
     expect(app1Body.approvalsCount).toBe(1);
+
+    expect(await permissions(app1)).toEqual(neither);
+    for (const action of ["approve", "reject"]) {
+      const response = await app1.request(
+        req(
+          "POST",
+          `${detail}/${action}`,
+          action === "reject" ? { reason: "policy", pin: "482915" } : { pin: "482915" },
+          `duplicate-${action}`,
+        ),
+      );
+      expect(response.status).toBe(409);
+    }
 
     const approvalRetry = await app1.request(
       req(
@@ -462,8 +508,10 @@ describe("Expense Requests API Routes (YEN-30)", () => {
   });
 
   it("handles rejection flow: draft -> submitted -> rejected", async () => {
-    const { app, pinService } = setup();
-    await pinService.setupPin(REQUESTER.id, "482915", { userId: REQUESTER.id });
+    const expenseStore = new InMemoryExpenseStore();
+    const { app } = setup({ expenseStore });
+    const reviewer = setup({ principal: APPROVER_1, expenseStore });
+    await reviewer.pinService.setupPin(APPROVER_1.id, "482915", { userId: APPROVER_1.id });
 
     const createRes = await app.request(
       req(
@@ -484,7 +532,7 @@ describe("Expense Requests API Routes (YEN-30)", () => {
       req("POST", `/v1/funds/${FUND_ID}/expenses/${created.id}/submit`, undefined, "reject-submit"),
     );
 
-    const rejectRes = await app.request(
+    const rejectRes = await reviewer.app.request(
       req(
         "POST",
         `/v1/funds/${FUND_ID}/expenses/${created.id}/reject`,
@@ -507,6 +555,108 @@ describe("Expense Requests API Routes (YEN-30)", () => {
       ),
     );
     expect(payRes.status).toBe(403);
+  });
+
+  it("enforces donor visibility, owner-vouched, and dual-role treasurer quorum-1 viewerPermissions", async () => {
+    const expenseStore = new InMemoryExpenseStore();
+    const fundStore = new MemoryFundStore();
+    fundStore.set(FUND_ID, {
+      owner: REQUESTER.id,
+      fund: {
+        id: FUND_ID,
+        name: "Public Club Fund",
+        targetPaise: "100000",
+        upiVpa: "club@yenbank",
+        upiPayeeName: "Club",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        visibility: "donors",
+      },
+    });
+    await fundStore.changePolicy({
+      fundId: FUND_ID,
+      actorUserId: REQUESTER.id,
+      policy: { approvalQuorum: 1, objectionWindowHours: 0 },
+      occurredAt: "2026-01-01T00:00:00.000Z",
+    });
+
+    const ownerSetup = setup({ expenseStore, fundStore });
+    const createdRes = await ownerSetup.app.request(
+      req(
+        "POST",
+        `/v1/funds/${FUND_ID}/expenses`,
+        {
+          amountPaise: "25000",
+          description: "Mic stand",
+          recipientRef: "rcpt_mic",
+          payee: { identity: { kind: "upi", vpa: "mic@yenbank" }, name: "Audio Store" },
+        },
+        "perm-create",
+      ),
+    );
+    const created = await json(createdRes);
+    await ownerSetup.app.request(
+      req("POST", `/v1/funds/${FUND_ID}/expenses/${created.id}/submit`, undefined, "perm-submit"),
+    );
+
+    const detail = `/v1/funds/${FUND_ID}/expenses/${created.id}`;
+
+    // Donor can read on a donors-visibility fund, but gets neither approve nor reject permission.
+    const donorApp = setup({
+      expenseStore,
+      fundStore,
+      principal: { id: "00000000-0000-4000-8000-000000000031", role: "donor" },
+    }).app;
+    const donorGet = await donorApp.request(req("GET", detail));
+    expect(donorGet.status).toBe(200);
+    expect((await json(donorGet)).viewerPermissions).toEqual({
+      canApprove: false,
+      canReject: false,
+    });
+    expect(
+      (await donorApp.request(req("POST", `${detail}/approve`, { pin: "482915" }, "donor-app")))
+        .status,
+    ).toBe(403);
+    expect(
+      (
+        await donorApp.request(
+          req("POST", `${detail}/reject`, { reason: "policy", pin: "482915" }, "donor-rej"),
+        )
+      ).status,
+    ).toBe(403);
+
+    // Owner-vouched approver cannot approve.
+    const vouchedApp = setup({
+      expenseStore,
+      fundStore,
+      principal: { id: APPROVER_1.id, role: "approver", assurance: "owner_vouched" },
+    }).app;
+    const vouchedGet = await vouchedApp.request(req("GET", detail));
+    expect(vouchedGet.status).toBe(200);
+    expect((await json(vouchedGet)).viewerPermissions).toEqual({
+      canApprove: false,
+      canReject: true,
+    });
+    expect(
+      (await vouchedApp.request(req("POST", `${detail}/approve`, { pin: "482915" }, "vouched-app")))
+        .status,
+    ).toBe(403);
+
+    // Dual-role treasurer + approver cannot be sole approver when quorum is 1.
+    const dualRoleApp = setup({
+      expenseStore,
+      fundStore,
+      principal: { id: APPROVER_2.id, role: "approver", roles: ["approver", "treasurer"] },
+    }).app;
+    const dualGet = await dualRoleApp.request(req("GET", detail));
+    expect(dualGet.status).toBe(200);
+    expect((await json(dualGet)).viewerPermissions).toEqual({
+      canApprove: false,
+      canReject: true,
+    });
+    expect(
+      (await dualRoleApp.request(req("POST", `${detail}/approve`, { pin: "482915" }, "dual-app")))
+        .status,
+    ).toBe(403);
   });
 });
 

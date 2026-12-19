@@ -1,6 +1,6 @@
 # YEN-59 Public Fund Page at Scale: CDN Caching, ETags, Origin Protection
 
-This note documents the public fund read delivery path: the CDN cache headers, the event hash validators, the per IP miss budget, and the single flight origin read, plus the boundaries of each. The implementation lives in `apps/api/src/public-cache.ts`, `apps/api/src/app.ts` (the `fundRead` and `conditionalPublicRead` helpers), and `apps/api/src/public-fund-store.ts` (`PostgresPublicFundHeadStore`).
+This note documents the public fund read delivery path: the CDN cache headers, the event hash validators, the per IP miss budget, and the single flight origin read, plus the boundaries of each. The implementation lives in `apps/api/src/public-cache.ts`, `apps/api/src/public-fund-read.ts` (`createPublicReadHelpers` and `setFundReadCache`), `apps/api/src/public-fund-timeline.ts`, `apps/api/src/app.ts`, and `apps/api/src/public-fund-store.ts` (`PostgresPublicFundHeadStore`).
 
 ## Header Semantics
 
@@ -42,9 +42,13 @@ The per fund cache in the API invalidates itself automatically after every succe
 
 **Per IP miss budget.** Origin page reads are rate limited per client IP (10 reads per second, token bucket) using the shared `RateLimitStore`, keyed as `["fund_cache_miss", ip]`. Cache hits, warm `304` answers, and head lookup driven `304` answers never consume budget; a single flight burst consumes one token because only the leader reaches the guarded produce. When the budget is exhausted the origin answers `429` with `Retry-After`; if a stale page exists inside the stale window, the origin serves that copy instead of shedding the request.
 
-**Single flight request coalescing.** Concurrent misses for the same fund and page share one in flight origin read and one in flight head lookup (`PublicReadCache.load`). The head lookup result is cached for the same 60 second fresh window and dropped together with the pages by `fundCacheInvalidation`.
+**Single flight request coalescing.** Concurrent misses for the same fund and page share one in flight origin read and one in flight head lookup (`PublicReadCache.load`). Non-null head lookup results are cached for the same 60 second fresh window and dropped together with the pages by `fundCacheInvalidation`; `null` head responses (private, missing, or eventless funds) are never persisted. Concurrent anonymous `fundStore.get` and `expenseStore.get` context lookups share a batch via `batchLookup` only until the database lookup starts, without retaining permissions across sequential requests, so visibility changes on another instance take effect immediately on the next unconditional request while authenticated lookups always read uncoalesced. Invalidations clear active flights and only the current flight can publish a result for its cache key.
 
 **Process boundary.** Both the cache and the coalescer are per process. With N API instances behind a load balancer, a cold spike costs up to N origin reads (one per instance) plus N head lookups; the CDN in front absorbs the rest. The `RateLimitStore` is shared (Postgres in production), so the per IP miss budget is global across instances. Writes invalidate only the writing instance's cache; other instances age out within the 60 second fresh window.
+
+A warm conditional request can still receive a 304 from a different instance
+after a visibility change, before that instance invalidates its cached validator.
+The zero-query warm path is not proof of cross-instance revocation.
 
 ## Privacy Matrix
 
@@ -58,17 +62,24 @@ The privacy matrix is pinned by `apps/api/src/public-fund-cdn.test.ts`:
 
 ## Benchmark
 
-`scripts/bench-fund-cache-spike.ts` drives 1,000 concurrent anonymous requests against the summary route in process with counted store level reads:
+`scripts/bench-fund-cache-spike.ts` drives 1,000 concurrent anonymous requests against the summary route in process with counted reads (memory stores by default, or real PostgreSQL 16 stores with `--postgres` and `YEN_TEST_DATABASE_URL`):
 
 ```sh
 pnpm exec tsx scripts/bench-fund-cache-spike.ts
+YEN_TEST_DATABASE_URL=postgres://... pnpm exec tsx scripts/bench-fund-cache-spike.ts --postgres
 ```
 
-Measured on an Apple silicon laptop with Node 22 via tsx, one run:
+Measured with Node 24.21.0 via tsx against a disposable PostgreSQL 16 cluster:
 
-- Cold conditional spike (CDN revalidation storm, empty origin cache): 1,000 requests, 1,000 x 304, 0 page reads + 1 head lookup = 1 db read.
-- Cold miss spike (cache flush or new origin instance): 1,000 requests, 1,000 x 200, 1 page read + 0 head lookups = 1 db read.
-- Warm hit spike: 1,000 requests, 1,000 x 200, 0 db reads.
-- Authorization lookups (`fundStore.get`, primary key, never coalesced): 2,000 across the three spikes; `304` answers skip them entirely.
+- Cold conditional spike (empty origin cache, `If-None-Match`): 1,000 requests, 1,000 x 304, `0` auth + `1` head + `0` page = `1` SQL read.
+- Cold miss spike (truly empty origin cache, unconditional): 1,000 requests, 1,000 x 200, `1` auth + `1` head + `4` page = `6` SQL reads (down from `1,005` before coalescing anonymous context lookups).
+- Warm hit spike (warm origin cache, unconditional): 1,000 requests, 1,000 x 200, `1` auth + `0` head + `0` page = `1` SQL read (down from `1,000`).
+- Warm conditional spike (warm origin cache, `If-None-Match`): 1,000 requests, 1,000 x 304, `0` auth + `0` head + `0` page = `0` SQL reads.
 
-Each spike stays within the budget of at most 2 combined page reads plus head lookups.
+These are synchronized in-process requests with an in-memory rate limiter, not
+an end-to-end production read budget. Only overlapping lookups share work.
+Before the permission batching fix, a separate 1,000-request HTTP run
+with staggered arrivals took 494 reads cold and 376 warm. Those numbers
+are not measurements of the revised code. With the PostgreSQL rate limiter, a cold in-process run counted
+3,024 database operations, including 3,003 for rate limiting. The real HTTP
+target remains open; do not cache permission decisions to meet it.

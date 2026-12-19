@@ -2,6 +2,7 @@
 
 import { formatInr, type Paise } from "@yen/shared";
 import { useI18n } from "../i18n";
+import { formatTimestamp } from "../lib/format";
 import { cn } from "./cn";
 import { CheckCircleIcon, ClockIcon, XCircleIcon } from "./icons";
 
@@ -61,8 +62,7 @@ export function ExpenseTimeline({
   expiredAt,
   className,
 }: ExpenseTimelineProps) {
-  const { t } = useI18n();
-
+  const { t, locale } = useI18n();
   const isRejected = status === "rejected";
   const isExpired = status === "expired";
   const isSettled = status === "settled";
@@ -180,7 +180,7 @@ export function ExpenseTimeline({
                   <p className="text-body font-semibold text-ink">{step.title}</p>
                   {step.timestamp ? (
                     <time dateTime={step.timestamp} className="text-small text-ink-muted">
-                      {step.timestamp}
+                      {formatTimestamp(step.timestamp, { locale })}
                     </time>
                   ) : null}
                 </div>
@@ -200,7 +200,7 @@ export function ExpenseTimeline({
                           {approval.approverName ?? approval.approverId}
                         </span>
                         <time dateTime={approval.approvedAt} className="text-small text-ink-muted">
-                          {approval.approvedAt}
+                          {formatTimestamp(approval.approvedAt, { locale })}
                         </time>
                       </li>
                     ))}

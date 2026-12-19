@@ -17,6 +17,7 @@ import {
 } from "@yen/shared";
 import { type Address, createPublicClient, http } from "viem";
 import { foundry, polygonAmoy } from "viem/chains";
+import { formatDate } from "./format";
 
 export type VerificationOutcome = "verified" | "skipped" | "pending" | "failed";
 
@@ -382,11 +383,7 @@ export async function verifyRecordProofData(
 
   // All checks passed
   const dateFormatted = event.occurred_at
-    ? new Date(event.occurred_at).toLocaleDateString("en-IN", {
-        year: "numeric",
-        month: "short",
-        day: "numeric",
-      })
+    ? formatDate(event.occurred_at, "en")
     : "the recorded date";
 
   const isFullyVerified = onChainValid === true;
