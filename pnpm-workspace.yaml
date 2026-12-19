@@ -17,3 +17,4 @@ overrides:
   ws: ^8.23.0
   semver@^7.0.0: ^7.8.6
   uuid@^8.3.2: ^11.1.1
+  "@konto-ledger/core>zod": ^4.6.6
