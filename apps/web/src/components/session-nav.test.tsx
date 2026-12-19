@@ -33,7 +33,5 @@ it("refreshes the API name when login changes the session", async () => {
   renderNav();
   await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
   act(() => window.dispatchEvent(new Event(SESSION_CHANGED_EVENT)));
-  await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Account" }).textContent).toContain("Priya Verma"),
-  );
+  await waitFor(() => expect(screen.getByRole("button", { name: "Priya Verma" })).toBeTruthy());
 });

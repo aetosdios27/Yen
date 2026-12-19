@@ -1,6 +1,5 @@
 import { appendEvent, ensureFundPseudonym, type Sql, uuidv7 } from "@yen/db";
-import type { FundPolicy } from "@yen/ledger";
-import { ensureFundAccounts } from "@yen/ledger";
+import { ensureFundAccounts, type FundPolicy } from "@yen/ledger";
 import { type FundId, paise, parseOrgId } from "@yen/shared";
 import { type MemberFund, memberFundSchema } from "./contract.js";
 import type { FundStore } from "./dependencies.js";
@@ -23,6 +22,31 @@ interface FundRow {
 
 function decodePolicy(value: FundRow["policy_json"]): Record<string, unknown> {
   return typeof value === "string" ? (JSON.parse(value) as Record<string, unknown>) : value;
+}
+
+export function parseFundPolicy(value: FundRow["policy_json"]): FundPolicy {
+  const policy = decodePolicy(value);
+  const approvalQuorum = policy.approvalQuorum ?? policy.approval_quorum ?? 2;
+  const objectionWindowHours =
+    policy.objectionWindowHours ?? policy.objection_window_hours ?? DEFAULT_OBJECTION_WINDOW_HOURS;
+  if (
+    typeof approvalQuorum !== "number" ||
+    !Number.isSafeInteger(approvalQuorum) ||
+    typeof objectionWindowHours !== "number" ||
+    !Number.isSafeInteger(objectionWindowHours)
+  ) {
+    throw new TypeError("Invalid stored fund policy");
+  }
+  const threshold = policy.requireDeviceSignatureAbove ?? null;
+  if (threshold !== null && (typeof threshold !== "number" || !Number.isSafeInteger(threshold))) {
+    throw new TypeError("Invalid stored fund policy");
+  }
+  return {
+    approvalQuorum: Number(approvalQuorum),
+    objectionWindowHours: Number(objectionWindowHours),
+    autoExpireHours: Number(policy.autoExpireHours ?? policy.auto_expire_hours ?? 72),
+    requireDeviceSignatureAbove: threshold === null ? null : paise(threshold),
+  };
 }
 
 export class PostgresFundStore implements FundStore {
@@ -86,31 +110,7 @@ export class PostgresFundStore implements FundStore {
       SELECT policy_json FROM funds WHERE id = ${fundId}
     `;
     const value = rows[0]?.policy_json;
-    if (value === undefined) return undefined;
-    const policy = decodePolicy(value);
-    const approvalQuorum = policy.approvalQuorum ?? policy.approval_quorum ?? 2;
-    const objectionWindowHours =
-      policy.objectionWindowHours ??
-      policy.objection_window_hours ??
-      DEFAULT_OBJECTION_WINDOW_HOURS;
-    if (
-      typeof approvalQuorum !== "number" ||
-      !Number.isSafeInteger(approvalQuorum) ||
-      typeof objectionWindowHours !== "number" ||
-      !Number.isSafeInteger(objectionWindowHours)
-    ) {
-      throw new TypeError("Invalid stored fund policy");
-    }
-    const threshold = policy.requireDeviceSignatureAbove ?? null;
-    if (threshold !== null && (typeof threshold !== "number" || !Number.isSafeInteger(threshold))) {
-      throw new TypeError("Invalid stored fund policy");
-    }
-    return {
-      approvalQuorum: Number(approvalQuorum),
-      objectionWindowHours: Number(objectionWindowHours),
-      autoExpireHours: Number(policy.autoExpireHours ?? policy.auto_expire_hours ?? 72),
-      requireDeviceSignatureAbove: threshold === null ? null : paise(threshold),
-    };
+    return value === undefined ? undefined : parseFundPolicy(value);
   }
 
   async addMember(input: {

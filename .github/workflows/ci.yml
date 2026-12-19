@@ -25,6 +25,7 @@ jobs:
         image: postgres:16
         env:
           POSTGRES_PASSWORD: pw
+          POSTGRES_DB: yen_image
         ports:
           - 5432:5432
         options: >-
@@ -81,6 +82,21 @@ jobs:
 
       - name: Governance guard
         run: node --test .github/scripts/*.test.mjs
+
+      - name: Build the production API image and run its migration command
+        run: |
+          docker build --build-arg YEN_BUILD_SHA="$GITHUB_SHA" --build-arg SENTRY_RELEASE="$GITHUB_SHA" -t yen-api:ci .
+          docker run --rm --network host -e DATABASE_URL=postgres://postgres:pw@127.0.0.1:5432/yen_image \
+            yen-api:ci node packages/db/dist/cli.js
+          docker run --rm --network none -e GITHUB_SHA yen-api:ci node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import "./apps/api/dist/server-bootstrap.js";
+            import { getBuildInfo } from "./apps/api/dist/build-info.js";
+            assert.notEqual(process.getuid(), 0);
+            assert.equal(process.env.NODE_ENV, "production");
+            assert.equal(getBuildInfo().gitSha, process.env.GITHUB_SHA);
+            assert.equal(process.env.SENTRY_RELEASE, process.env.GITHUB_SHA);
+          '
 
       - name: Foreign key index check
         run: pnpm --filter @yen/db check:fk-indexes

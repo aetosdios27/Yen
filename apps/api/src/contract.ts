@@ -1916,6 +1916,17 @@ export const createExpenseRoute = createRoute({
   },
 });
 
+const expensePathParams = z.object({
+  fundId: z
+    .string()
+    .uuid()
+    .openapi({ param: { name: "fundId", in: "path" } }),
+  expenseId: z
+    .string()
+    .uuid()
+    .openapi({ param: { name: "expenseId", in: "path" } }),
+});
+
 export const getExpenseRoute = createRoute({
   method: "get",
   path: "/v1/funds/{fundId}/expenses/{expenseId}",
@@ -1923,19 +1934,18 @@ export const getExpenseRoute = createRoute({
   operationId: "getExpense",
   security,
   description: "Reads an expense request. Unauthorized requests return 404.",
-  request: {
-    params: z.object({
-      fundId: z
-        .string()
-        .uuid()
-        .openapi({ param: { name: "fundId", in: "path" } }),
-      expenseId: z
-        .string()
-        .uuid()
-        .openapi({ param: { name: "expenseId", in: "path" } }),
-    }),
+  request: { params: expensePathParams },
+  responses: {
+    200: jsonResponse(
+      expenseSchema
+        .extend({
+          viewerPermissions: z.object({ canApprove: z.boolean(), canReject: z.boolean() }),
+        })
+        .openapi("ExpenseDetail"),
+      "Expense details",
+    ),
+    ...protectedErrors,
   },
-  responses: { 200: jsonResponse(expenseSchema, "Expense details"), ...protectedErrors },
 });
 
 export const listExpensesRoute = createRoute({
@@ -1968,16 +1978,7 @@ export const submitExpenseRoute = createRoute({
     headers: z.object({
       "Idempotency-Key": idempotencyKey,
     }),
-    params: z.object({
-      fundId: z
-        .string()
-        .uuid()
-        .openapi({ param: { name: "fundId", in: "path" } }),
-      expenseId: z
-        .string()
-        .uuid()
-        .openapi({ param: { name: "expenseId", in: "path" } }),
-    }),
+    params: expensePathParams,
   },
   responses: {
     200: withReplay(jsonResponse(expenseSchema, "Expense submitted and funds reserved via hold")),
@@ -2007,16 +2008,7 @@ export const payExpenseRoute = createRoute({
     headers: z.object({
       "Idempotency-Key": idempotencyKey,
     }),
-    params: z.object({
-      fundId: z
-        .string()
-        .uuid()
-        .openapi({ param: { name: "fundId", in: "path" } }),
-      expenseId: z
-        .string()
-        .uuid()
-        .openapi({ param: { name: "expenseId", in: "path" } }),
-    }),
+    params: expensePathParams,
     body: { required: true, content: { "application/json": { schema: payExpenseInput } } },
   },
   responses: {
@@ -2047,16 +2039,7 @@ export const reconcileExpenseRoute = createRoute({
     headers: z.object({
       "Idempotency-Key": idempotencyKey,
     }),
-    params: z.object({
-      fundId: z
-        .string()
-        .uuid()
-        .openapi({ param: { name: "fundId", in: "path" } }),
-      expenseId: z
-        .string()
-        .uuid()
-        .openapi({ param: { name: "expenseId", in: "path" } }),
-    }),
+    params: expensePathParams,
     body: { required: true, content: { "application/json": { schema: reconcileExpenseInput } } },
   },
   responses: {
