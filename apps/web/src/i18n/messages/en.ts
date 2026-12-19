@@ -461,6 +461,7 @@ export const en = {
   auth: {
     title: "Sign in",
     intro: "Enter your phone number to sign in or create an account.",
+    stepOf: "Step {step} of {total}",
     phoneLabel: "Phone number",
     phonePlaceholder: "98765 43210",
     phoneHint: "We will send a 6-digit verification code.",
