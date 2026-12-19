@@ -593,6 +593,26 @@
         "required": ["evidenceId", "contentSha256"],
         "additionalProperties": false
       },
+      "ExpenseDetail": {
+        "allOf": [
+          { "$ref": "#/components/schemas/Expense" },
+          {
+            "type": "object",
+            "properties": {
+              "viewerPermissions": {
+                "type": "object",
+                "properties": {
+                  "canApprove": { "type": "boolean" },
+                  "canReject": { "type": "boolean" }
+                },
+                "required": ["canApprove", "canReject"]
+              }
+            },
+            "required": ["viewerPermissions"],
+            "additionalProperties": false
+          }
+        ]
+      },
       "ExpenseApprovalResponse": {
         "type": "object",
         "properties": {
@@ -6462,7 +6482,7 @@
               }
             },
             "content": {
-              "application/json": { "schema": { "$ref": "#/components/schemas/Expense" } }
+              "application/json": { "schema": { "$ref": "#/components/schemas/ExpenseDetail" } }
             }
           },
           "400": {

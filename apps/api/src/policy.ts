@@ -3,14 +3,13 @@ import type { PseudonymId } from "@yen/eventlog";
 import type { FundRole } from "@yen/policy";
 import {
   DEFAULT_FUND_POLICY,
-  type Action as DomainAction,
   isStaffRole,
   isValidRole,
   can as policyCan,
   type Redacted,
   unsafeMarkRedactedForDevPolicy,
 } from "@yen/policy";
-import { type FundId, type Paise, paise, parseFundId } from "@yen/shared";
+import { type FundId, paise, parseFundId } from "@yen/shared";
 import {
   type addMemberResponse,
   addMemberResponse as addMemberResponseSchema,
@@ -30,6 +29,7 @@ import {
   removeMemberResponse as removeMemberResponseSchema,
 } from "./contract.js";
 import type { Principal } from "./dependencies.js";
+import { devPolicyExpenseCan } from "./expense-decision.js";
 import type { StoredEvidence } from "./stores.js";
 
 // New funds are created with this window; every fallback uses the same value.
@@ -204,6 +204,8 @@ export type ExpenseView = z.infer<typeof expenseSchema>;
 export interface ExpenseRecord {
   readonly owner: string;
   readonly expense: ExpenseView;
+  readonly visibility?: FundView["visibility"] | undefined;
+  readonly approvalQuorum?: number | undefined;
 }
 export type ExpenseAction =
   | "expense:create"
@@ -368,75 +370,14 @@ export const devPolicy: Policy = {
       });
     }
     if (resource.kind === "expense") {
-      let domainAction: DomainAction;
-      switch (action) {
-        case "expense:create":
-        case "expense:submit":
-          domainAction = "expense:submit";
-          break;
-        case "expense:payee:change":
-          domainAction = "expense:payee:change";
-          break;
-        case "expense:read":
-          domainAction = "expense:read";
-          break;
-        case "expense:approve":
-          domainAction = "expense:approve";
-          break;
-        case "expense:reject":
-          domainAction = "expense:reject";
-          break;
-        case "expense:pay":
-          domainAction = "expense:payout";
-          break;
-        case "expense:reconcile":
-          domainAction = "bank:reconcile";
-          break;
-        case "expense:fraud:acknowledge":
-          domainAction = "expense:fraud:acknowledge";
-          break;
-        case "expense:raise_objection":
-        case "expense:resolve_objection":
-          domainAction = action;
-          break;
-        default:
-          return false;
-      }
-
-      const record = "expense" in resource ? resource.expense : undefined;
-      const view = record?.expense;
-      const fundId = (view?.fundId ?? "00000000-0000-4000-8000-000000000000") as FundId;
-      if (domainAction === "bank:reconcile") {
-        return policyCan(actor, domainAction, {
-          kind: "bank",
-          bank: { fundId, policy: DEFAULT_FUND_POLICY },
-        });
-      }
-
-      const amountPaise = Number(view?.amountPaise ?? 0) as Paise;
-      const approvalCount = view?.approvalsCount ?? 0;
-      const supportedStatus = ["draft", "submitted", "approved", "rejected", "paid"].includes(
-        view?.status ?? "",
-      )
-        ? (view?.status as "draft" | "submitted" | "approved" | "rejected" | "paid")
-        : undefined;
-      return policyCan(actor, domainAction, {
-        kind: "expense",
-        expense: {
-          fundId,
-          ...(view?.id === undefined ? {} : { expenseId: view.id }),
-          policy: DEFAULT_FUND_POLICY,
-          requesterId: record?.owner ?? principal.id,
-          amountPaise,
-          ...(supportedStatus === undefined ? {} : { status: supportedStatus }),
-          ...(view?.objectionWindowOpen === undefined
-            ? {}
-            : { objectionWindowOpen: view.objectionWindowOpen }),
-          approvals: Array.from({ length: approvalCount }, (_, index) => ({
-            approverId: `dev-policy-approval-${index}`,
-            roleAtApproval: "approver" as const,
-          })),
+      return devPolicyExpenseCan({
+        actor,
+        action: action as ExpenseAction,
+        resource: {
+          kind: "expense",
+          expense: "expense" in resource ? resource.expense : undefined,
         },
+        principalId: principal.id,
       });
     }
     return false;

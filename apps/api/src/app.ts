@@ -1,7 +1,6 @@
-import crypto from "node:crypto";
 import { OpenAPIHono, type z } from "@hono/zod-openapi";
 import { type AlertRow, exportAuditBundle, normalizeWaitlistContact } from "@yen/db";
-import { type Event, parsePseudonymId, payloadSchemas } from "@yen/eventlog";
+import { type Event, parsePseudonymId } from "@yen/eventlog";
 import {
   BankTransactionMismatchError,
   createDraftRequest,
@@ -22,10 +21,8 @@ import {
 } from "@yen/ledger";
 import { MemoryFundSubscriptionStore } from "@yen/notifications";
 import {
-  DEFAULT_FUND_POLICY,
   isStaffRole,
   isValidRole,
-  can as policyCan,
   redactExpenseDetails,
   redactExpenseProofs,
   redactFundReadModel,
@@ -42,7 +39,6 @@ import {
   PRIVACY_NOTICE_VERSION,
   paise,
   parseFundId,
-  parseGstin,
   RECEIPT_DISCLAIMER_EN,
   RECEIPT_DISCLAIMER_HI,
   salt32,
@@ -69,7 +65,6 @@ import {
 import { registerOwnerInviteRoutes } from "./auth/invite-routes.js";
 import { getBuildInfo } from "./build-info.js";
 import {
-  ALLOWED_EVIDENCE_MIME_TYPES,
   acknowledgeAlertRoute,
   addMemberRoute,
   approveExpenseRoute,
@@ -82,7 +77,6 @@ import {
   createSubscriptionRoute,
   donationDetailsRoute,
   downloadEvidenceRoute,
-  type expenseSchema,
   getEvidenceRoute,
   getExpenseRoute,
   getFundRoute,
@@ -154,6 +148,16 @@ import {
 import { registerDeviceSignatureRoutes } from "./device-signature/routes.js";
 import { DeviceSignatureFailure, DeviceSignatureService } from "./device-signature/service.js";
 import { ApiError, errorBody, errorStatus, ReadinessError, StoreError } from "./errors.js";
+import { authorizeEvidence, redactEvidence as redact } from "./evidence-access.js";
+import { storeValidatedEvidence } from "./evidence-upload.js";
+import {
+  authorizeExpenseDecision,
+  buildExpenseView,
+  decisionDenial,
+  loadExpenseContext,
+  notifyDecisionExecuted,
+  verifyExpenseDecisionProofs,
+} from "./expense-decision.js";
 import { registerFundRoutes } from "./fund-routes.js";
 import { collectHealth, type HealthReport } from "./health.js";
 import { getVerifiedEvidenceObject } from "./integrity-job.js";
@@ -175,7 +179,6 @@ import {
   requestTimeout,
   requireAuth,
 } from "./middleware.js";
-import { verifyMimeSignature } from "./mime-signature.js";
 import { registerObjectionRoutes } from "./objection-routes.js";
 import { registerPayeeRuleRoutes } from "./payee-rules/routes.js";
 import { normalizedPayee } from "./payee-rules/schema.js";
@@ -197,25 +200,15 @@ import {
   PrivacyNotFoundError,
   PrivacyUnavailableError,
 } from "./privacy-store.js";
-import {
-  eventHashEtag,
-  FUND_HEAD_KIND,
-  fundCacheTags,
-  matchesEtag,
-  PRIVATE_READ_CACHE_CONTROL,
-  PUBLIC_READ_CACHE_CONTROL,
-  PublicReadCache,
-  STALE_WARNING,
-} from "./public-cache.js";
+import { PublicReadCache } from "./public-cache.js";
 import { publicExpenseDetailRoute, publicExpenseProofsRoute } from "./public-expense-contract.js";
+import { createPublicReadHelpers, setFundReadCache } from "./public-fund-read.js";
+import { buildPublicTimelineItems } from "./public-fund-timeline.js";
 import { MemoryReceiptStore } from "./receipt-store.js";
 import { parseBankStatementCsv } from "./reconciliation/csv-parser.js";
 import { registerDebitReviewRoutes } from "./reconciliation/debit-review-routes.js";
 import { normalizePartnerWebhook } from "./reconciliation/partner-schema.js";
-import { buildOpaqueEvidenceKey, sanitizeEvidenceFilename } from "./storage.js";
-import type { AllowedEvidenceMimeType, StoredEvidence } from "./stores.js";
 import { withMoneyOperation, withSpan } from "./telemetry.js";
-import type { VirusScanResult } from "./virus-scanner.js";
 
 export { devPolicy } from "./policy.js";
 
@@ -916,188 +909,8 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
     getFund: getFundOrNotFound,
     authorizeFund: authorizedFund,
   });
-  const publicFundContext = async (fundId: string, principal: Principal | null) => {
-    const startedAt = performance.now();
-    const entry = await funds.get(fundId);
-    const parsedFundId = parseFundId(fundId);
-    if (!parsedFundId.ok) throw new ApiError("not_found");
-    const visibilityTier = entry?.fund.visibility ?? "private";
-    const requestedRole: string | undefined =
-      principal?.role ?? principal?.roles?.find(isValidRole);
-    const isOwner =
-      principal !== null &&
-      principal.id === entry?.owner &&
-      (deps.fundStore?.persistent !== true || principal.roles?.includes("owner") === true);
-    const role = isOwner
-      ? "owner"
-      : requestedRole && isValidRole(requestedRole)
-        ? requestedRole
-        : "public";
-    const actor = principal
-      ? {
-          id: principal.id,
-          role,
-          ...(principal.roles ? { roles: principal.roles.filter(isValidRole) } : {}),
-        }
-      : { role: "public" as const };
-    const allowed = policyCan(actor, "fund:read", {
-      kind: "fund",
-      fund: {
-        fundId: parsedFundId.value,
-        ownerId: entry?.owner ?? "",
-        policy: { ...DEFAULT_FUND_POLICY, visibilityTier },
-      },
-    });
-    if (!entry || !allowed) {
-      const remainingMs = 50 - (performance.now() - startedAt);
-      if (remainingMs > 0) await deps.sleep(remainingMs);
-      throw new ApiError("not_found");
-    }
-    return { entry, actor, publicTier: principal === null && visibilityTier === "public" };
-  };
-  const publicExpenseContext = async (
-    fundId: string,
-    expenseId: string,
-    principal: Principal | null,
-  ) => {
-    const fundContext = await publicFundContext(fundId, principal);
-    const parsedFundId = parseFundId(fundId);
-    if (!parsedFundId.ok) throw new ApiError("not_found");
-    const expense = await withSpan("db.expense.get", () => deps.expenseStore.get(expenseId));
-    if (
-      !expense ||
-      expense.fundId !== parsedFundId.value ||
-      (expense.status === "draft" &&
-        (fundContext.actor.role === "public" || fundContext.actor.role === "donor"))
-    ) {
-      throw new ApiError("not_found");
-    }
-    const proofs = await deps.evidenceStore.getByExpense(parsedFundId.value, expenseId);
-    return { ...fundContext, expense, proofs };
-  };
-  type FundReadOptions = { fundId: string; kind: string; publicTier: boolean };
-  const isNoCacheRequest = (c: Context<ApiEnv>) =>
-    c.req
-      .header("cache-control")
-      ?.split(",")
-      .some((directive) => directive.trim().toLowerCase() === "no-cache") ?? false;
-  const headReader = deps.publicFundHead;
-  // The head lookup must never block a page: when it fails the page path still
-  // runs and can fall back to the last good copy inside the stale window.
-  const fundHead = async (fundId: string, revalidate = false) => {
-    if (!headReader) return null;
-    try {
-      const hit = await publicReadCache.load(fundId, FUND_HEAD_KIND, () => headReader(fundId), {
-        revalidate,
-      });
-      return hit.body;
-    } catch {
-      return null;
-    }
-  };
-  const setPublicReadHeaders = (c: Context<ApiEnv>, etag: string | undefined, cacheTag: string) => {
-    c.header("cache-control", PUBLIC_READ_CACHE_CONTROL);
-    c.header("cache-tag", cacheTag);
-    // A signed-in visitor gets the private view at the same URL, so caches must not mix them.
-    c.header("vary", "authorization, cookie");
-    if (etag) c.header("etag", etag);
-  };
-  // Answers conditional anonymous reads before the fund context: a fresh cache
-  // entry costs zero queries and a matching event hash costs one head lookup.
-  const conditionalPublicRead = async (
-    c: Context<ApiEnv>,
-    options: { fundId: string; kind: string },
-  ): Promise<boolean> => {
-    if (c.get("principal")) return false;
-    const ifNoneMatch = c.req.header("if-none-match");
-    if (ifNoneMatch === undefined || isNoCacheRequest(c)) return false;
-    const fresh = publicReadCache.peekFresh(options.fundId, options.kind);
-    if (fresh) {
-      if (!matchesEtag(ifNoneMatch, fresh.etag)) return false;
-      setPublicReadHeaders(c, fresh.etag, fresh.cacheTag ?? fundCacheTags(options.fundId, null));
-      return true;
-    }
-    const head = await fundHead(options.fundId);
-    if (!head) return false;
-    const etag = eventHashEtag(options.fundId, head.latestEventHash, head.anchorStateHash);
-    if (!matchesEtag(ifNoneMatch, etag)) return false;
-    setPublicReadHeaders(c, etag, fundCacheTags(options.fundId, head.orgId));
-    return true;
-  };
-  // Only origin reads consume miss budget: single-flight joiners, cache hits and
-  // 304 answers never reach the guarded produce.
-  const requireMissBudget = async (c: Context<ApiEnv>) => {
-    const result = await deps.rateLimitStore.consume(
-      JSON.stringify(["fund_cache_miss", deps.clientIp(c)]),
-      deps.fundReadMissLimit,
-      deps.clock(),
-    );
-    if (!result.allowed) {
-      c.header("retry-after", String(result.retryAfterSeconds));
-      throw new ApiError(result.overloaded ? "overloaded" : "rate_limited");
-    }
-  };
-  const fundRead = async <T>(
-    c: Context<ApiEnv>,
-    options: FundReadOptions,
-    produce: () => Promise<T>,
-  ): Promise<{ notModified: boolean; body: T }> => {
-    if (!options.publicTier) {
-      const body = await produce();
-      c.header("cache-control", PRIVATE_READ_CACHE_CONTROL);
-      return { notModified: false, body };
-    }
-    const revalidate = isNoCacheRequest(c);
-    const ifNoneMatch = c.req.header("if-none-match");
-    const head = await fundHead(options.fundId, revalidate);
-    if (!revalidate && head) {
-      const etag = eventHashEtag(options.fundId, head.latestEventHash, head.anchorStateHash);
-      if (matchesEtag(ifNoneMatch, etag)) {
-        setPublicReadHeaders(c, etag, fundCacheTags(options.fundId, head.orgId));
-        return { notModified: true, body: undefined as T };
-      }
-    }
-    const meta = head
-      ? {
-          etag: eventHashEtag(options.fundId, head.latestEventHash, head.anchorStateHash),
-          cacheTag: fundCacheTags(options.fundId, head.orgId),
-        }
-      : { cacheTag: fundCacheTags(options.fundId, null) };
-    const hit = await publicReadCache.load(
-      options.fundId,
-      options.kind,
-      async () => {
-        await requireMissBudget(c);
-        return produce();
-      },
-      { revalidate, ...meta },
-    );
-    setPublicReadHeaders(c, hit.etag, hit.cacheTag ?? meta.cacheTag);
-    if (hit.stale) {
-      c.header("x-yen-data-as-of", new Date(hit.storedAt).toISOString());
-      c.header("warning", STALE_WARNING);
-    }
-    return {
-      notModified: matchesEtag(ifNoneMatch, hit.etag),
-      body: hit.body,
-    };
-  };
-  const setFundReadCache = (
-    c: Context<ApiEnv>,
-    publicTier: boolean,
-    body: unknown,
-    entry: FundRecord,
-  ) => {
-    if (!publicTier) {
-      c.header("cache-control", "private, no-store");
-      return;
-    }
-    const serialized = JSON.stringify(body);
-    const etag = `"${crypto.createHash("sha256").update(serialized).digest("hex")}"`;
-    c.header("etag", etag);
-    c.header("cache-tag", fundCacheTags(entry.fund.id, entry.orgId));
-    c.header("cache-control", PUBLIC_READ_CACHE_CONTROL);
-  };
+  const { publicFundContext, publicExpenseContext, conditionalPublicRead, fundRead } =
+    createPublicReadHelpers({ deps, funds, publicReadCache });
   const publicDataGaps = [
     "Authenticated member assignments are not loaded into sessions; donor and member access requires a role-bearing principal.",
   ];
@@ -1191,98 +1004,8 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
     if (await conditionalPublicRead(c, { fundId, kind: "timeline" })) return c.body(null, 304);
     const { actor, publicTier } = await publicFundContext(fundId, c.get("principal"));
     const read = await fundRead(c, { fundId, kind: "timeline", publicTier }, async () => {
-      const [expenses, donations, anchoredItems] = await Promise.all([
-        listFundExpenses(fundId),
-        deps.publicFundReadStore.donations(fundId),
-        deps.publicFundReadStore.anchoredItems(fundId),
-      ]);
-      const officeholderNamesShown = await deps.displayNameStore.officeholderNamesShown(fundId);
-      const expenseItems = await Promise.all(
-        expenses
-          .filter((expense) => expense.status !== "draft")
-          .map(async (expense) => {
-            const occurredAt =
-              expense.reconciledAt ??
-              expense.paidAt ??
-              expense.rejectedAt ??
-              expense.approvedAt ??
-              expense.submittedAt ??
-              expense.createdAt;
-            const statusWords: Record<string, string> = {
-              submitted: "A spending request was submitted.",
-              approved: "A spending request was approved.",
-              rejected: "A spending request was rejected.",
-              expired: "A spending request expired.",
-              paid: "An approved expense was marked paid.",
-              reconciled: "An expense was marked reconciled.",
-            };
-            const displayName = await deps.displayNameStore.get(fundId, expense.requesterId);
-            return {
-              id: expense.id,
-              occurredAt,
-              message: statusWords[expense.status] ?? "A fund activity was recorded.",
-              ...(displayName === null
-                ? {}
-                : {
-                    actorDisplayName: displayName,
-                    actorNameChoice: officeholderNamesShown
-                      ? ("full" as const)
-                      : ("initials" as const),
-                  }),
-              ...(expense.status === "paid" || expense.status === "reconciled"
-                ? { amountPaise: String(expense.amountPaise) }
-                : {}),
-              verified:
-                expense.status === "reconciled" && anchoredItems.has(expense.id)
-                  ? ("anchored" as const)
-                  : ("unverified" as const),
-            };
-          }),
-      );
-      const donationItems = donations.map((donation) => ({
-        itemType: "donation" as const,
-        id: donation.id,
-        occurredAt: donation.occurredAt,
-        message: "A donation was bank matched.",
-        ...(donation.donorDisplayName === null || donation.donorNameChoice === "anonymous"
-          ? {}
-          : {
-              actorDisplayName: donation.donorDisplayName,
-              actorNameChoice: donation.donorNameChoice,
-            }),
-        amountPaise: String(donation.amountPaise),
-        verified: anchoredItems.has(donation.id)
-          ? ("anchored" as const)
-          : ("bank-matched" as const),
-      }));
-      const refundItems = donations.flatMap((donation) =>
-        donation.refund
-          ? [
-              {
-                itemType: "refund" as const,
-                id: donation.refund.id,
-                occurredAt: donation.refund.occurredAt,
-                message: "A bank-matched donation was refunded.",
-                amountPaise: String(donation.amountPaise),
-                verified: donation.refund.anchored
-                  ? ("anchored" as const)
-                  : ("bank-matched" as const),
-              },
-            ]
-          : [],
-      );
-      const alertItems = (await alertStore.listForTimeline(fundId)).map((alert) => ({
-        id: alert.id,
-        occurredAt: alert.created_at.toISOString(),
-        message: "A fund alert was raised.",
-        alertType: alert.alert_type,
-        severity: alert.severity,
-        title: alert.title,
-        verified: "unverified" as const,
-      }));
-      const items = [...expenseItems, ...donationItems, ...refundItems, ...alertItems].sort(
-        (left, right) => left.occurredAt.localeCompare(right.occurredAt),
-      );
+      const expenses = await listFundExpenses(fundId);
+      const items = await buildPublicTimelineItems({ fundId, expenses, deps, alertStore });
       return redactFundReadModel(actor, {
         kind: "fund_timeline",
         fundId,
@@ -1333,7 +1056,7 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
             latestAnchor.id,
             contractAddress,
           );
-          setFundReadCache(c, publicTier, bundle, entry);
+          setFundReadCache({ context: c, publicTier, body: bundle, entry });
           return c.json(bundle as unknown as z.infer<typeof publicAuditBundleSchema>, 200);
         } catch {
           throw new ApiError("not_found");
@@ -1345,7 +1068,7 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
     if (deps.auditBundleProvider) {
       const bundle = await deps.auditBundleProvider.getAuditBundle(fundId);
       if (bundle) {
-        setFundReadCache(c, publicTier, bundle, entry);
+        setFundReadCache({ context: c, publicTier, body: bundle, entry });
         return c.json(bundle as unknown as z.infer<typeof publicAuditBundleSchema>, 200);
       }
     }
@@ -1485,7 +1208,7 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
                   sequence: Number(anchor.chain_sequence),
                 },
               };
-              setFundReadCache(c, publicTier, body, entry);
+              setFundReadCache({ context: c, publicTier, body, entry });
               return c.json(body, 200);
             }
           }
@@ -1502,7 +1225,7 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
             estimatedAnchorMinutes: 10,
           },
         };
-        setFundReadCache(c, publicTier, body, entry);
+        setFundReadCache({ context: c, publicTier, body, entry });
         return c.json(body, 200);
       }
       throw new ApiError("not_found");
@@ -1511,7 +1234,7 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
     if (deps.auditBundleProvider) {
       const proof = await deps.auditBundleProvider.getRecordProof(fundId, recordId);
       if (proof) {
-        setFundReadCache(c, publicTier, proof, entry);
+        setFundReadCache({ context: c, publicTier, body: proof, entry });
         return c.json(proof as unknown as z.infer<typeof publicRecordProofSchema>, 200);
       }
     }
@@ -1521,7 +1244,7 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
 
   app.openapi(publicExpenseDetailRoute, async (c) => {
     const { fundId, expenseId } = c.req.valid("param");
-    const { actor, publicTier, expense, proofs } = await publicExpenseContext(
+    const { actor, publicTier, expense } = await publicExpenseContext(
       fundId,
       expenseId,
       c.get("principal"),
@@ -1530,6 +1253,10 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
       c,
       { fundId, kind: `expense:${expenseId}`, publicTier },
       async () => {
+        const proofs =
+          actor.role === "public"
+            ? []
+            : await deps.evidenceStore.getByExpense(expense.fundId, expenseId);
         const payeeName = proofs.find((proof) => proof.vendorName)?.vendorName;
         return redactExpenseDetails(actor, {
           kind: "expense_details",
@@ -1551,15 +1278,12 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
   });
   app.openapi(publicExpenseProofsRoute, async (c) => {
     const { fundId, expenseId } = c.req.valid("param");
-    const { actor, publicTier, proofs } = await publicExpenseContext(
-      fundId,
-      expenseId,
-      c.get("principal"),
-    );
+    const { actor, publicTier } = await publicExpenseContext(fundId, expenseId, c.get("principal"));
     const read = await fundRead(
       c,
       { fundId, kind: `expense-proofs:${expenseId}`, publicTier },
       async () => {
+        const proofs = await deps.evidenceStore.getByExpense(fundId, expenseId);
         const proofRecords = await Promise.all(
           proofs.map(async (proof) => {
             if (actor.role === "public") {
@@ -1630,34 +1354,7 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
       : { ...policy, objectionWindowHours: deps.objectionWindowSeconds / 3600 };
   };
 
-  const toExpenseView = (exp: ExpenseRequest): z.infer<typeof expenseSchema> => ({
-    id: exp.id,
-    fundId: exp.fundId,
-    requesterId: exp.requesterId,
-    amountPaise: String(exp.amountPaise),
-    category: exp.category ?? "Other",
-    description: exp.description,
-    recipientRef: exp.recipientRef,
-    payee: exp.payee ?? null,
-    fraudFlags: [...(exp.fraudFlags ?? [])],
-    fraudAcknowledgements: [...(exp.fraudAcknowledgements ?? [])],
-    status: exp.status,
-    holdId: exp.holdId,
-    approvalsCount: exp.approvals.length,
-    objectionWindowOpen:
-      exp.objectionEndsAt !== null && deps.clock() < Date.parse(exp.objectionEndsAt),
-    supersedesId: exp.supersedesId,
-    submittedAt: exp.submittedAt,
-    approvedAt: exp.approvedAt,
-    rejectedAt: exp.rejectedAt,
-    rejectionReason: exp.rejectionReason,
-    expiredAt: exp.expiredAt,
-    paidAt: exp.paidAt,
-    reconciledAt: exp.reconciledAt,
-    bankTransactionId: exp.bankTransactionId,
-    createdAt: exp.createdAt,
-    updatedAt: exp.updatedAt,
-  });
+  const toExpenseView = (exp: ExpenseRequest): ExpenseView => buildExpenseView(exp, deps.clock());
 
   const authorizedExpense = (
     c: Context<ApiEnv>,
@@ -1666,9 +1363,6 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
   ) => {
     const principal = c.get("principal");
     if (!principal) throw new ApiError("unauthenticated");
-    if (principal.assurance === "owner_vouched" && action === "expense:approve") {
-      throw new ApiError("forbidden");
-    }
     if (!deps.policy.can(principal, action, resource)) {
       throw new ApiError(action === "expense:read" ? "not_found" : "forbidden");
     }
@@ -1734,19 +1428,32 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
 
   app.openapi(getExpenseRoute, async (c) => {
     const { fundId, expenseId } = c.req.valid("param");
-    const fundIdResult = parseFundId(fundId);
-    if (!fundIdResult.ok) throw new ApiError("not_found");
-    const expense = await withSpan("db.expense.get", () => deps.expenseStore.get(expenseId));
-    if (!expense || expense.fundId !== fundIdResult.value) {
-      throw new ApiError("not_found");
-    }
-    const view = toExpenseView(expense);
-    const resource = {
-      kind: "expense",
-      expense: { owner: expense.requesterId, expense: view },
-    } as const;
+    const {
+      fundId: validFundId,
+      expense,
+      resource,
+    } = await loadExpenseContext({
+      fundId,
+      expenseId,
+      expenseStore: deps.expenseStore,
+      fundStore: funds,
+      fundPolicyFor,
+      toExpenseView,
+    });
     const principal = authorizedExpense(c, "expense:read", resource);
-    return c.json(redactExpense(principal, resource), 200);
+    const actorId = await actorFor(principal, validFundId);
+    const decision = { principal, expense, resource, actorId, policy: deps.policy };
+    c.header("Cache-Control", "private, no-store");
+    return c.json(
+      {
+        ...redactExpense(principal, resource),
+        viewerPermissions: {
+          canApprove: decisionDenial({ ...decision, action: "expense:approve" }) === null,
+          canReject: decisionDenial({ ...decision, action: "expense:reject" }) === null,
+        },
+      },
+      200,
+    );
   });
 
   app.openapi(listExpensesRoute, async (c) => {
@@ -1820,34 +1527,31 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
 
   app.openapi(approveExpenseRoute, async (c) => {
     const { fundId, expenseId } = c.req.valid("param");
-    const fundIdResult = parseFundId(fundId);
-    if (!fundIdResult.ok) throw new ApiError("not_found");
-    const expense = await withSpan("db.expense.get", () => deps.expenseStore.get(expenseId));
-    if (!expense || expense.fundId !== fundIdResult.value) {
-      throw new ApiError("not_found");
-    }
-    const view = toExpenseView(expense);
-    const resource = {
-      kind: "expense",
-      expense: { owner: expense.requesterId, expense: view },
-    } as const;
-    const principal = authorizedExpense(c, "expense:approve", resource);
-    const approverId = await actorFor(principal, fundIdResult.value);
-    if (expense.requesterId === approverId) {
-      throw new ApiError("forbidden");
-    }
-    if (expense.status !== "submitted") {
-      throw new ApiError("conflict");
-    }
+    const {
+      fundId: validFundId,
+      expense,
+      fundPolicy,
+      principal,
+      actorId: approverId,
+    } = await authorizeExpenseDecision({
+      fundId,
+      expenseId,
+      action: "expense:approve",
+      principal: c.get("principal"),
+      policy: deps.policy,
+      expenseStore: deps.expenseStore,
+      fundStore: funds,
+      fundPolicyFor,
+      actorFor,
+      toExpenseView,
+    });
     const input = c.req.valid("json");
     const now = new Date(deps.clock()).toISOString();
     const actionDetails = {
-      action: "expense:approve",
-      fundId: fundIdResult.value,
+      action: "expense:approve" as const,
+      fundId: validFundId,
       targetId: expenseId,
     };
-    // Fund policy (persisted, including the device-signature threshold) gates the approval.
-    const fundPolicy = await fundPolicyFor(fundIdResult.value);
     if (
       fundPolicy.requireDeviceSignatureAbove !== undefined &&
       fundPolicy.requireDeviceSignatureAbove !== null &&
@@ -1858,19 +1562,19 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
         { path: ["json", "deviceProof"], message: "This approval requires a device signature" },
       ]);
     }
-    await withSpan("pin.verify", () =>
-      deps.pinService.verifyAction(principal.id, actionDetails, {
-        pin: c.req.header("x-approval-pin") ?? input.pin,
-        approvalToken: c.req.header("x-approval-token") ?? input.approvalToken,
-      }),
-    );
-    const credentialIdHash = await consumeDeviceProof(
-      c,
-      principal.id,
+    const credentialIdHash = await verifyExpenseDecisionProofs({
+      context: c,
+      principalId: principal.id,
+      actorId: approverId,
+      expense,
       actionDetails,
-      input.deviceProof,
-      "/v1/funds/{fundId}/expenses/{expenseId}/approve",
-    );
+      route: "/v1/funds/{fundId}/expenses/{expenseId}/approve",
+      pin: input.pin,
+      approvalToken: input.approvalToken,
+      deviceProof: input.deviceProof,
+      pinService: deps.pinService,
+      consumeDeviceProof,
+    });
     const approval: SignedApproval = {
       approverId,
       passkeySignature: {
@@ -1884,7 +1588,7 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
       ...(credentialIdHash === null ? {} : { credentialIdHash }),
     };
     try {
-      const fraudPolicy = await deps.payeeProfileStore.getPolicy(fundIdResult.value);
+      const fraudPolicy = await deps.payeeProfileStore.getPolicy(validFundId);
       const res = await withMoneyOperation("approve", () =>
         withSpan("db.expense.atomic_approve", () =>
           deps.expenseStore.atomicApprove(
@@ -1898,15 +1602,11 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
           ),
         ),
       );
-      await withSpan("notification.enqueue", () =>
-        deps.pinNotificationService.notify({
-          kind: "approval_executed",
-          approverUserId: principal.id,
-          actionHash: computeActionHash(actionDetails),
-          recipientRoles: ["approver", "owner"],
-          actionSummary: actionDetails,
-        }),
-      );
+      await notifyDecisionExecuted({
+        pinNotificationService: deps.pinNotificationService,
+        approverUserId: principal.id,
+        actionDetails,
+      });
       const updatedView = toExpenseView(res.expense);
       return c.json(
         redactReceipt("fund:expense:approve", {
@@ -1930,42 +1630,45 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
 
   app.openapi(rejectExpenseRoute, async (c) => {
     const { fundId, expenseId } = c.req.valid("param");
-    const fundIdResult = parseFundId(fundId);
-    if (!fundIdResult.ok) throw new ApiError("not_found");
-    const expense = await withSpan("db.expense.get", () => deps.expenseStore.get(expenseId));
-    if (!expense || expense.fundId !== fundIdResult.value) {
-      throw new ApiError("not_found");
-    }
-    const view = toExpenseView(expense);
-    const resource = {
-      kind: "expense",
-      expense: { owner: expense.requesterId, expense: view },
-    } as const;
-    const principal = authorizedExpense(c, "expense:reject", resource);
-    if (expense.status !== "submitted") {
-      throw new ApiError("conflict");
-    }
+    const {
+      fundId: validFundId,
+      expense,
+      fundPolicy,
+      principal,
+      actorId,
+    } = await authorizeExpenseDecision({
+      fundId,
+      expenseId,
+      action: "expense:reject",
+      principal: c.get("principal"),
+      policy: deps.policy,
+      expenseStore: deps.expenseStore,
+      fundStore: funds,
+      fundPolicyFor,
+      actorFor,
+      toExpenseView,
+    });
     const input = c.req.valid("json");
     const now = new Date(deps.clock()).toISOString();
-    const actorId = await actorFor(principal, fundIdResult.value);
     const actionDetails = {
-      action: "expense:reject",
-      fundId: fundIdResult.value,
+      action: "expense:reject" as const,
+      fundId: validFundId,
       targetId: expenseId,
     };
-    await deps.pinService.verifyAction(principal.id, actionDetails, {
-      pin: c.req.header("x-approval-pin") ?? input.pin,
-      approvalToken: c.req.header("x-approval-token") ?? input.approvalToken,
-    });
-    await consumeDeviceProof(
-      c,
-      principal.id,
+    await verifyExpenseDecisionProofs({
+      context: c,
+      principalId: principal.id,
+      actorId,
+      expense,
       actionDetails,
-      input.deviceProof,
-      "/v1/funds/{fundId}/expenses/{expenseId}/reject",
-    );
+      route: "/v1/funds/{fundId}/expenses/{expenseId}/reject",
+      pin: input.pin,
+      approvalToken: input.approvalToken,
+      deviceProof: input.deviceProof,
+      pinService: deps.pinService,
+      consumeDeviceProof,
+    });
     const updated = rejectExpense(expense, input.reason, now);
-    const fundPolicy = await fundPolicyFor(fundIdResult.value);
     const persisted = await withMoneyOperation("pay", () =>
       deps.expenseStore.save(updated, {
         actorId,
@@ -1975,14 +1678,12 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
     );
     const finalExpense = persisted ?? updated;
     await runAlertHook(c, "/v1/funds/{fundId}/expenses/{expenseId}/reject", () =>
-      alertStore.onExpenseRejected(fundIdResult.value, new Date(deps.clock())),
+      alertStore.onExpenseRejected(validFundId, new Date(deps.clock())),
     );
-    await deps.pinNotificationService.notify({
-      kind: "approval_executed",
+    await notifyDecisionExecuted({
+      pinNotificationService: deps.pinNotificationService,
       approverUserId: principal.id,
-      actionHash: computeActionHash(actionDetails),
-      recipientRoles: ["approver", "owner"],
-      actionSummary: actionDetails,
+      actionDetails,
     });
     const updatedView = toExpenseView(finalExpense);
     return c.json(
@@ -2694,166 +2395,25 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
   });
 
   app.openapi(uploadEvidenceRoute, async (c) => {
+    const principal = c.get("principal");
+    if (!principal) throw new ApiError("unauthenticated");
     const fundParam = parseFundId(c.req.valid("param").fundId);
     if (!fundParam.ok) throw new ApiError("not_found");
     const fundEntry = await funds.get(fundParam.value);
     if (!fundEntry) throw new ApiError("not_found");
 
     const expenseId = c.req.valid("param").expenseId;
-    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(expenseId)) {
-      throw new ApiError("not_found");
-    }
+    await authorizeEvidence({ deps, principal, fund: fundEntry, expenseId, write: true });
 
-    const principal = authorizedExpense(c, "expense:add_evidence", {
-      kind: "expense",
+    const storedEvidence = await storeValidatedEvidence({
+      deps,
+      principal,
       fund: fundEntry,
       expenseId,
+      form: c.req.valid("form"),
+      actorFor,
     });
-    if (!(await deps.evidenceStore.expenseBelongsToFund(fundParam.value, expenseId))) {
-      throw new ApiError("not_found");
-    }
-
-    const form = c.req.valid("form");
-    const file = form.file;
-    if (!(file instanceof File)) {
-      throw new ApiError("validation_failed", [
-        { path: ["form", "file"], message: "Evidence file is required" },
-      ]);
-    }
-
-    if (!ALLOWED_EVIDENCE_MIME_TYPES.includes(file.type as AllowedEvidenceMimeType)) {
-      throw new ApiError("validation_failed", [
-        {
-          path: ["form", "file"],
-          message: `Unsupported MIME type: ${file.type}. Allowed MIME types: ${ALLOWED_EVIDENCE_MIME_TYPES.join(", ")}`,
-        },
-      ]);
-    }
-
-    if (file.size > MAX_EVIDENCE_FILE_SIZE_BYTES) {
-      throw new ApiError("payload_too_large");
-    }
-
-    let validatedGstin: string | undefined;
-    if (form.gstin && form.gstin.trim() !== "") {
-      const gstinResult = parseGstin(form.gstin);
-      if (!gstinResult.ok) {
-        throw new ApiError("validation_failed", [
-          { path: ["form", "gstin"], message: gstinResult.error },
-        ]);
-      }
-      validatedGstin = gstinResult.value;
-    }
-
-    if (form.invoiceDate && form.invoiceDate.trim() !== "") {
-      const dateVal = form.invoiceDate.trim();
-      const parsedDate = Date.parse(dateVal);
-      if (!Number.isFinite(parsedDate)) {
-        throw new ApiError("validation_failed", [
-          { path: ["form", "invoiceDate"], message: "Invalid invoice date" },
-        ]);
-      }
-    }
-
-    const arrayBuffer = await file.arrayBuffer();
-    const bytes = new Uint8Array(arrayBuffer);
-    if (bytes.length > MAX_EVIDENCE_FILE_SIZE_BYTES) {
-      throw new ApiError("payload_too_large");
-    }
-
-    // Binary signature / magic bytes check to prevent MIME spoofing
-    if (!verifyMimeSignature(bytes, file.type)) {
-      throw new ApiError("validation_failed", [
-        {
-          path: ["form", "file"],
-          message: "File binary signature does not match declared MIME type",
-        },
-      ]);
-    }
-
-    const evidenceId = deps.idGenerator();
-    const objectKey = buildOpaqueEvidenceKey(fundParam.value, expenseId, evidenceId);
-
-    let scanResult: VirusScanResult;
-    try {
-      scanResult = await withSpan("evidence.scan", () =>
-        deps.virusScanner.scan({ objectKey, data: bytes, mimeType: file.type }),
-      );
-    } catch {
-      throw new ApiError("overloaded", [
-        {
-          path: ["form", "file"],
-          message: "Upload quarantined because the malware scanner is unavailable",
-        },
-      ]);
-    }
-    if (scanResult.status === "infected") {
-      throw new ApiError("validation_failed", [
-        { path: ["form", "file"], message: `Malicious file rejected: ${scanResult.threatName}` },
-      ]);
-    }
-    if (scanResult.status === "quarantined") {
-      throw new ApiError("overloaded", [
-        {
-          path: ["form", "file"],
-          message: `Upload quarantined because it could not be scanned: ${scanResult.reason}`,
-        },
-      ]);
-    }
-
-    // Server-computed SHA-256 over original trusted bytes (never client claim)
-    const fileSha256 = crypto.createHash("sha256").update(bytes).digest("hex");
-
-    // The event hash commits to the exact original bytes stored here. Sanitizing these
-    // bytes would change the evidence identity, so originals remain the integrity artifact.
-    await deps.storageAdapter.putObject(objectKey, bytes, file.type);
-
-    const record: StoredEvidence = {
-      evidenceId,
-      fundId: fundParam.value,
-      expenseId,
-      fileSha256,
-      mimeType: file.type as AllowedEvidenceMimeType,
-      fileSizeBytes: bytes.length,
-      fileName: sanitizeEvidenceFilename(file.name),
-      objectKey,
-      duplicateDetected: false,
-      isDuplicate: false,
-      vendorName: form.vendorName?.trim() || undefined,
-      gstin: validatedGstin,
-      invoiceNumber: form.invoiceNumber?.trim() || undefined,
-      invoiceDate: form.invoiceDate?.trim() || undefined,
-      createdAt: new Date(deps.clock()).toISOString(),
-      scan: {
-        scannerName: scanResult.scannerName,
-        signatureVersion: scanResult.signatureVersion,
-        result: "clean",
-      },
-    };
-
-    // If an authenticated event log appender is available, atomically record expense.evidence_added
-    if (deps.eventAppender) {
-      const payload = payloadSchemas["expense.evidence_added"].parse({
-        expense_id: expenseId,
-        evidence_id: evidenceId,
-        content_sha256: fileSha256,
-      });
-      const actor = await actorFor(principal, fundParam.value);
-      await deps.eventAppender({
-        fundId: fundParam.value,
-        type: "expense.evidence_added",
-        version: 1,
-        actor,
-        occurredAt: record.createdAt,
-        payload,
-      });
-    }
-
-    const storedEvidence = await deps.evidenceStore.save(record);
-    return c.json(
-      deps.policy.redact(principal, { kind: "evidence", evidence: storedEvidence }),
-      201,
-    );
+    return c.json(redact(storedEvidence), 201);
   });
   app.openapi(getEvidenceRoute, async (c) => {
     const fundParam = parseFundId(c.req.valid("param").fundId);
@@ -2862,19 +2422,17 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
     if (!fundEntry) throw new ApiError("not_found");
 
     const expenseId = c.req.valid("param").expenseId;
-    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(expenseId)) {
-      throw new ApiError("not_found");
-    }
-
-    const principal = authorizedExpense(c, "expense:read_evidence", {
-      kind: "expense",
+    await authorizeEvidence({
+      deps,
+      principal: c.get("principal"),
       fund: fundEntry,
       expenseId,
+      write: false,
     });
 
     const evidence = await deps.evidenceStore.getByExpense(fundParam.value, expenseId);
     for (const item of evidence) await getVerifiedEvidenceObject(item, deps.storageAdapter);
-    return c.json(deps.policy.redact(principal, { kind: "evidence_list", evidence }), 200);
+    return c.json({ evidence: evidence.map((item) => redact(item)) }, 200);
   });
   app.openapi(downloadEvidenceRoute, async (c) => {
     const fundParam = parseFundId(c.req.valid("param").fundId);
@@ -2890,14 +2448,13 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
       throw new ApiError("not_found");
     }
 
-    authorizedExpense(c, "expense:read_evidence", {
-      kind: "expense",
+    await authorizeEvidence({
+      deps,
+      principal: c.get("principal"),
       fund: fundEntry,
       expenseId,
+      write: false,
     });
-    if (!(await deps.evidenceStore.expenseBelongsToFund(fundParam.value, expenseId))) {
-      throw new ApiError("not_found");
-    }
 
     const evidence = await deps.evidenceStore.getByExpense(fundParam.value, expenseId);
     const record = evidence.find((item) => item.evidenceId === evidenceId);

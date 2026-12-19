@@ -2,12 +2,12 @@
   {
     "file": "apps/api/src/app.ts",
     "rule": "file-size",
-    "count": 2813
+    "count": 2370
   },
   {
     "file": "apps/api/src/app.ts",
     "rule": "function-size",
-    "count": 2592
+    "count": 2094
   },
   {
     "file": "apps/api/src/auth/index.ts",
@@ -27,7 +27,7 @@
   {
     "file": "apps/api/src/contract.ts",
     "rule": "file-size",
-    "count": 2469
+    "count": 2452
   },
   {
     "file": "apps/api/src/delivery-webhooks.ts",
@@ -122,12 +122,12 @@
   {
     "file": "apps/api/src/policy.ts",
     "rule": "file-size",
-    "count": 196
+    "count": 137
   },
   {
     "file": "apps/api/src/policy.ts",
     "rule": "function-size",
-    "count": 80
+    "count": 23
   },
   {
     "file": "apps/api/src/postgres-stores.ts",
@@ -172,12 +172,12 @@
   {
     "file": "apps/api/src/server-bootstrap.ts",
     "rule": "file-size",
-    "count": 281
+    "count": 266
   },
   {
     "file": "apps/api/src/server-bootstrap.ts",
     "rule": "function-size",
-    "count": 233
+    "count": 224
   },
   {
     "file": "apps/api/src/stores-conformance.ts",
@@ -222,12 +222,12 @@
   {
     "file": "apps/web/src/app/funds/[fundId]/approvals/[expenseId]/page.tsx",
     "rule": "file-size",
-    "count": 153
+    "count": 115
   },
   {
     "file": "apps/web/src/app/funds/[fundId]/approvals/[expenseId]/page.tsx",
     "rule": "function-size",
-    "count": 123
+    "count": 105
   },
   {
     "file": "apps/web/src/app/funds/[fundId]/approvals/[expenseId]/page.tsx",
@@ -351,18 +351,13 @@
   },
   {
     "file": "apps/web/src/components/evidence-upload.tsx",
-    "rule": "api-fetch",
-    "count": 1
-  },
-  {
-    "file": "apps/web/src/components/evidence-upload.tsx",
     "rule": "file-size",
-    "count": 386
+    "count": 371
   },
   {
     "file": "apps/web/src/components/evidence-upload.tsx",
     "rule": "function-size",
-    "count": 259
+    "count": 228
   },
   {
     "file": "apps/web/src/components/evidence-upload.tsx",
@@ -372,12 +367,12 @@
   {
     "file": "apps/web/src/components/expense-form.tsx",
     "rule": "file-size",
-    "count": 168
+    "count": 166
   },
   {
     "file": "apps/web/src/components/expense-form.tsx",
     "rule": "function-size",
-    "count": 139
+    "count": 138
   },
   {
     "file": "apps/web/src/components/expense-timeline.tsx",
@@ -387,7 +382,7 @@
   {
     "file": "apps/web/src/components/expense-timeline.tsx",
     "rule": "function-size",
-    "count": 41
+    "count": 40
   },
   {
     "file": "apps/web/src/components/fund/data.ts",
@@ -402,12 +397,12 @@
   {
     "file": "apps/web/src/components/fund/fund-timeline.tsx",
     "rule": "file-size",
-    "count": 6
+    "count": 5
   },
   {
     "file": "apps/web/src/components/fund/fund-timeline.tsx",
     "rule": "function-size",
-    "count": 45
+    "count": 43
   },
   {
     "file": "apps/web/src/components/fund/index.ts",
@@ -521,13 +516,8 @@
   },
   {
     "file": "apps/web/src/lib/expense-service.ts",
-    "rule": "api-fetch",
-    "count": 1
-  },
-  {
-    "file": "apps/web/src/lib/expense-service.ts",
     "rule": "file-size",
-    "count": 34
+    "count": 8
   },
   {
     "file": "apps/web/src/lib/observability.ts",
@@ -542,12 +532,12 @@
   {
     "file": "apps/web/src/lib/verifier.ts",
     "rule": "file-size",
-    "count": 152
+    "count": 149
   },
   {
     "file": "apps/web/src/lib/verifier.ts",
     "rule": "function-size",
-    "count": 142
+    "count": 139
   },
   {
     "file": "packages/db/src/alerts.ts",
@@ -562,12 +552,12 @@
   {
     "file": "packages/db/src/dev-seed.ts",
     "rule": "file-size",
-    "count": 495
+    "count": 419
   },
   {
     "file": "packages/db/src/dev-seed.ts",
     "rule": "function-size",
-    "count": 341
+    "count": 327
   },
   {
     "file": "packages/db/src/events.ts",

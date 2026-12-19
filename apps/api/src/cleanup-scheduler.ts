@@ -1,10 +1,14 @@
 /**
- * Periodic retention cleanup for the shared Postgres stores.
+ * Periodic maintenance for the shared Postgres stores.
  * The stores only reclaim expired rows when `sweep()` or `prune()` is called, so the
  * production entrypoint runs them on an interval. Each call is bounded by `batchLimit`
  * (`FOR UPDATE SKIP LOCKED ... LIMIT`), so one tick never deletes an unbounded number of rows.
  * Node timers: https://nodejs.org/api/timers.html#timeoutunref
  */
+
+import type { Sql } from "@yen/db";
+import { finalizeDueExpenses } from "./expense-finalizer.js";
+import type { PostgresIdempotencyStore, PostgresRateLimitStore } from "./stores.js";
 
 export interface CleanupTask {
   readonly name: string;
@@ -74,4 +78,19 @@ export function startCleanupScheduler(
       await inFlight;
     },
   };
+}
+
+export function startPostgresMaintenance(
+  sql: Sql,
+  stores: { idempotencyStore: PostgresIdempotencyStore; rateLimitStore: PostgresRateLimitStore },
+  intervalMs: number,
+): CleanupScheduler {
+  return startCleanupScheduler(
+    [
+      { name: "idempotency_keys", run: (now, limit) => stores.idempotencyStore.sweep(now, limit) },
+      { name: "rate_limits", run: (now, limit) => stores.rateLimitStore.prune(now, limit) },
+      { name: "expense_finalization", run: (now, limit) => finalizeDueExpenses(sql, now, limit) },
+    ],
+    { intervalMs, onFailure: (failure) => process.stderr.write(`${JSON.stringify(failure)}\n`) },
+  );
 }

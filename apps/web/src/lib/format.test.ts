@@ -1,6 +1,13 @@
 import { paise } from "@yen/shared";
 import { describe, expect, it } from "vitest";
-import { formatDate, formatDateTime, formatMoney, formatSignedMoney, formatTime } from "./format";
+import {
+  formatDate,
+  formatDateTime,
+  formatMoney,
+  formatSignedMoney,
+  formatTime,
+  formatTimestamp,
+} from "./format";
 
 describe("formatMoney", () => {
   it.each([
@@ -124,5 +131,12 @@ describe("dates and times in the viewer's zone", () => {
     expect(formatTime("2026-11-15T12:00:00Z", { timeZone: "UTC" })).toBe("12:00 pm");
     expect(formatDate("2026-11-15T23:30:00Z", { timeZone: "Asia/Kolkata" })).toBe("16 Nov 2026");
     expect(formatTime("invalid")).toBe("invalid");
+  });
+  it("formats combined date and time and falls back cleanly on invalid strings", () => {
+    expect(formatTimestamp(instant, { timeZone: "Asia/Kolkata" })).toBe("15 Nov 2026, 7:12 pm");
+    expect(formatTimestamp(instant, { locale: "hi", timeZone: "Asia/Kolkata" })).toBe(
+      "15 नव॰ 2026, 7:12 pm",
+    );
+    expect(formatTimestamp("10:15", { locale: "en" })).toBe("10:15");
   });
 });
