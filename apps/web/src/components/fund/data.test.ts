@@ -41,7 +41,8 @@ it.each(["unverified", "bank-matched", "anchored"])(
     expect(fund?.spendingBreakdown).toEqual([{ id: "equipment", amount: 2500, percentage: 100 }]);
     expect(fund?.timeline[0]).toMatchObject({
       description: "A. S.",
-      status: verification === "anchored" ? "verified" : "pending",
+      proof: verification,
+      flow: "in",
     });
   },
 );

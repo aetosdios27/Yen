@@ -11,7 +11,6 @@ import { HowDoIKnowModal } from "./how-do-i-know-modal";
 import { MoneySummary } from "./money-summary";
 import { PublicFundView } from "./public-fund-view";
 import { SpendingBreakdown } from "./spending-breakdown";
-import { VerifiedBadge } from "./verified-badge";
 
 describe("Public Fund Components", () => {
   describe("FundHeader", () => {
@@ -154,24 +153,32 @@ describe("Public Fund Components", () => {
     });
   });
 
-  describe("VerifiedBadge and HowDoIKnowModal", () => {
+  describe("Ledger links and HowDoIKnowModal", () => {
     it("links to transaction evidence and opens explainer", async () => {
       const user = userEvent.setup();
       let opened = false;
 
       render(
         <LocaleProvider initialLocale="en">
-          <VerifiedBadge
-            status="verified"
-            evidence={{
-              id: "evi_123",
-              title: "Vendor Tax Invoice",
-              url: "https://evidence.yen.org/evi_123.pdf",
-            }}
-            verification={{
-              status: "verified",
-              recordProofUrl: "/records/proof/item_1",
-            }}
+          <FundTimeline
+            fundId="fund-1"
+            timeline={[
+              {
+                id: "item_1",
+                type: "expense",
+                title: "Vendor bill",
+                amount: paise(50000),
+                flow: "out",
+                dateTime: "2026-11-15T13:42:00Z",
+                proof: "anchored",
+                evidence: {
+                  id: "evi_123",
+                  title: "Vendor Tax Invoice",
+                  url: "https://evidence.yen.org/evi_123.pdf",
+                },
+                verification: { recordProofUrl: "/records/proof/item_1" },
+              },
+            ]}
             onOpenExplainer={() => {
               opened = true;
             }}
@@ -185,9 +192,38 @@ describe("Public Fund Components", () => {
       const proofLink = screen.getByRole("link", { name: /View proof record/i });
       expect(proofLink.getAttribute("href")).toBe("/records/proof/item_1");
 
+      const checkLink = screen.getByRole("link", { name: "Check this record in the verifier" });
+      expect(checkLink.getAttribute("href")).toBe("/verify?recordId=item_1&fundId=fund-1");
+
       const howButton = screen.getByRole("button", { name: /How do I know\?/i });
       await user.click(howButton);
       expect(opened).toBe(true);
+    });
+
+    it("offers no record check for an alert, which has no ledger proof", () => {
+      render(
+        <LocaleProvider initialLocale="en">
+          <FundTimeline
+            fundId="fund-1"
+            timeline={[
+              {
+                id: "alert_1",
+                type: "alert",
+                title: "Large expense flagged",
+                amount: paise(0),
+                flow: "none",
+                dateTime: "2026-11-15T13:42:00Z",
+                proof: "unverified",
+                severity: "warning",
+              },
+            ]}
+            onOpenExplainer={() => undefined}
+          />
+        </LocaleProvider>,
+      );
+
+      expect(screen.getByText("Needs attention")).toBeDefined();
+      expect(screen.queryByRole("link", { name: "Check this record in the verifier" })).toBeNull();
     });
 
     it("renders modal with four plain-language safeguards and closes on button click", async () => {
@@ -295,7 +331,7 @@ describe("Public Fund Components", () => {
     it.each([
       [
         "en",
-        "Expense",
+        "Sealed in the public record",
         "Approved expense paid",
         "Expense confirmed by bank statement",
         "Spending request submitted",
@@ -303,7 +339,7 @@ describe("Public Fund Components", () => {
       ],
       [
         "hi",
-        "खर्च",
+        "सार्वजनिक रिकॉर्ड में सील",
         "स्वीकृत खर्च का भुगतान हुआ",
         "बैंक विवरण से खर्च की पुष्टि हुई",
         "खर्च अनुरोध प्रस्तुत हुआ",
@@ -321,36 +357,36 @@ describe("Public Fund Components", () => {
                   type: "expense",
                   title: "An approved expense was marked paid.",
                   amount: paise(50000),
+                  flow: "out",
                   dateTime: "2026-11-15T13:42:00Z",
-                  status: "pending",
-                  verification: { status: "pending" },
+                  proof: "bank-matched",
                 },
                 {
                   id: "exp-reconciled",
                   type: "expense",
                   title: "An expense was marked reconciled.",
                   amount: paise(50000),
+                  flow: "out",
                   dateTime: "2026-11-15T14:00:00Z",
-                  status: "verified",
-                  verification: { status: "verified" },
+                  proof: "anchored",
                 },
                 {
                   id: "exp-submitted",
                   type: "expense",
                   title: "A spending request was submitted.",
                   amount: paise(0),
+                  flow: "none",
                   dateTime: "2026-11-15T12:00:00Z",
-                  status: "pending",
-                  verification: { status: "pending" },
+                  proof: "unverified",
                 },
                 {
                   id: "don-1",
                   type: "donation",
                   title: "A donation was bank matched.",
                   amount: paise(100000),
+                  flow: "in",
                   dateTime: "2026-11-15T11:00:00Z",
-                  status: "verified",
-                  verification: { status: "verified" },
+                  proof: "anchored",
                 },
               ]}
               onOpenExplainer={() => undefined}
@@ -361,7 +397,8 @@ describe("Public Fund Components", () => {
         expect(screen.queryAllByText(/marked paid|marked reconciled/i)).toHaveLength(0);
         expect(screen.queryByText("Expense paid")).toBeNull();
         expect(screen.queryByText("खर्च का भुगतान हुआ")).toBeNull();
-        expect(screen.getAllByText(badge)).toHaveLength(3);
+        expect(screen.getAllByText(badge)).toHaveLength(2);
+        expect(screen.queryByText(/₹0\.00/)).toBeNull();
         expect(screen.getByText(paidText)).toBeTruthy();
         expect(screen.getByText(reconciledText)).toBeTruthy();
         expect(screen.getByText(submittedText)).toBeTruthy();

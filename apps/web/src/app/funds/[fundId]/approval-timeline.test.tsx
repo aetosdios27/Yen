@@ -203,7 +203,7 @@ describe("Approval Timeline Integration & Privacy Verification", () => {
     expect(publicFund?.timeline).toHaveLength(1);
     expect(publicFund?.timeline[0]?.title).toBe("Stage audio monitors for cultural festival");
     expect(publicFund?.timeline[0]?.amount).toBe(paise(75000));
-    expect(publicFund?.timeline[0]?.status).toBe("pending");
+    expect(publicFund?.timeline[0]?.proof).toBe("bank-matched");
   });
 
   it("strictly enforces privacy: zero PII or private data appears in public page HTML or timeline", async () => {
@@ -237,9 +237,9 @@ describe("Approval Timeline Integration & Privacy Verification", () => {
           title: "Water pump installation and filters",
           description: "Clean Water Trust",
           amount: paise(150000),
+          flow: "out",
           dateTime: "2026-10-29T10:00:00Z",
-          status: "verified",
-          verification: { status: "verified" },
+          proof: "anchored",
         },
       ],
     };

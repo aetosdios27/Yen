@@ -387,22 +387,12 @@
   {
     "file": "apps/web/src/components/fund/data.ts",
     "rule": "function-size",
-    "count": 23
+    "count": 19
   },
   {
     "file": "apps/web/src/components/fund/fund-header.tsx",
     "rule": "jsx-literal",
     "count": 1
-  },
-  {
-    "file": "apps/web/src/components/fund/fund-timeline.tsx",
-    "rule": "file-size",
-    "count": 5
-  },
-  {
-    "file": "apps/web/src/components/fund/fund-timeline.tsx",
-    "rule": "function-size",
-    "count": 43
   },
   {
     "file": "apps/web/src/components/fund/index.ts",
