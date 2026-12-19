@@ -1,31 +1,18 @@
 import type { OpenAPIHono } from "@hono/zod-openapi";
-import type { Context } from "hono";
 import { changeFundVisibilityRoute } from "./contract.js";
-import type { ApiEnv, FundStore, Principal } from "./dependencies.js";
+import type { ApiEnv, FundStore } from "./dependencies.js";
 import { ApiError, StoreError } from "./errors.js";
-import type { ExistingFundResource, FundAction, Policy } from "./policy.js";
+import { type FundBalanceRouteDependencies, registerFundBalancesRoute } from "./fund-balances.js";
+import type { Policy } from "./policy.js";
 
-interface FundLookup {
-  id: string;
-  resource: ExistingFundResource;
-}
-
-interface VisibilityRouteDependencies {
+interface FundRouteDependencies extends FundBalanceRouteDependencies {
   fundStore: FundStore;
-  getFund: (fundId: string) => Promise<FundLookup>;
-  authorizeFund: (
-    context: Context<ApiEnv>,
-    action: FundAction,
-    resource: ExistingFundResource,
-  ) => Principal;
   policy: Policy;
   clock: () => number;
 }
 
-export function registerFundVisibilityRoute(
-  app: OpenAPIHono<ApiEnv>,
-  deps: VisibilityRouteDependencies,
-): void {
+export function registerFundRoutes(app: OpenAPIHono<ApiEnv>, deps: FundRouteDependencies): void {
+  registerFundBalancesRoute(app, deps);
   app.openapi(changeFundVisibilityRoute, async (c) => {
     const { id, resource } = await deps.getFund(c.req.valid("param").fundId);
     const principal = deps.authorizeFund(c, "fund:policy:change", resource);

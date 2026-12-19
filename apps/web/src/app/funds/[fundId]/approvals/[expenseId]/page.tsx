@@ -2,21 +2,19 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
+import { ApprovalDecisionBanner } from "../../../../../components/approval-decision-banner";
 import { ApprovalPinModal } from "../../../../../components/approval-pin-modal";
 import { Button } from "../../../../../components/button";
+import { ExpenseBankMatch } from "../../../../../components/expense-bank-match";
+import { ExpenseDecisionBar } from "../../../../../components/expense-decision-bar";
+import { ExpenseReceipts } from "../../../../../components/expense-receipts";
 import { ExpenseTimeline } from "../../../../../components/expense-timeline";
-import {
-  AlertTriangleIcon,
-  CheckCircleIcon,
-  ClockIcon,
-  XCircleIcon,
-} from "../../../../../components/icons";
+import { AlertTriangleIcon, ClockIcon } from "../../../../../components/icons";
 import { Money } from "../../../../../components/money";
 import { RejectionModal } from "../../../../../components/rejection-modal";
 import { StatusBadge } from "../../../../../components/status-badge";
 import { Toast } from "../../../../../components/toast";
 import { useDocumentTitle, useI18n } from "../../../../../i18n";
-import { getApiBaseUrl } from "../../../../../lib/api-client";
 import {
   type DashboardExpenseItem,
   type ExpenseEvidenceItem,
@@ -25,18 +23,19 @@ import {
   submitExpenseApproval,
   submitExpenseRejection,
 } from "../../../../../lib/expense-service";
+import { formatTimestamp } from "../../../../../lib/format";
 
 export interface ApproverPageProps {
   params: Promise<{ fundId: string; expenseId: string }>;
 }
 
 export default function ApproverPage({ params }: ApproverPageProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   useDocumentTitle("approver.title", "approver.fastDecisionNotice");
 
   const [ids, setIds] = useState<{ fundId: string; expenseId: string } | null>(null);
   const [expense, setExpense] = useState<DashboardExpenseItem | null>(null);
-  const [evidence, setEvidence] = useState<readonly ExpenseEvidenceItem[]>([]);
+  const [evidence, setEvidence] = useState<readonly ExpenseEvidenceItem[] | null>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [isOffline, setIsOffline] = useState(false);
@@ -56,14 +55,11 @@ export default function ApproverPage({ params }: ApproverPageProps) {
   useEffect(() => {
     const handleOnline = () => setIsOffline(false);
     const handleOffline = () => setIsOffline(true);
-
     window.addEventListener("online", handleOnline);
     window.addEventListener("offline", handleOffline);
-
     if (typeof navigator !== "undefined" && !navigator.onLine) {
       setIsOffline(true);
     }
-
     return () => {
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
@@ -76,7 +72,7 @@ export default function ApproverPage({ params }: ApproverPageProps) {
     try {
       const [result, bills] = await Promise.all([
         fetchExpenseItem(fundId, expenseId),
-        fetchExpenseEvidence(fundId, expenseId).catch(() => []),
+        fetchExpenseEvidence(fundId, expenseId).catch(() => null),
       ]);
       if (!result) {
         setError("Expense not found");
@@ -121,11 +117,10 @@ export default function ApproverPage({ params }: ApproverPageProps) {
     });
   };
 
-  const isPending =
-    expense !== null &&
-    (expense.status === "draft" ||
-      expense.status === "submitted" ||
-      expense.status === "hold_reserved");
+  const canApprove =
+    expense?.status === "submitted" && expense.viewerPermissions?.canApprove === true;
+  const canReject =
+    expense?.status === "submitted" && expense.viewerPermissions?.canReject === true;
   const isSettled = expense?.status === "settled" || expense?.status === "approved";
   const isRejected = expense?.status === "rejected";
 
@@ -224,49 +219,36 @@ export default function ApproverPage({ params }: ApproverPageProps) {
                 <dt className="text-small font-semibold text-ink-muted">{t("approver.payee")}</dt>
                 <dd className="text-body font-bold text-ink">{expense.payeeName}</dd>
               </div>
-
               <div>
                 <dt className="text-small font-semibold text-ink-muted">{t("approver.upiVpa")}</dt>
                 <dd className="font-mono text-body font-medium text-ink">{expense.payeeUpi}</dd>
               </div>
-
               <div className="sm:col-span-2">
                 <dt className="text-small font-semibold text-ink-muted">{t("approver.purpose")}</dt>
                 <dd className="text-body text-ink">{expense.purpose}</dd>
               </div>
-
               <div>
                 <dt className="text-small font-semibold text-ink-muted">
                   {t("approver.requestedBy")}
                 </dt>
                 <dd className="text-small font-medium text-ink">
-                  {expense.requesterName} ({expense.createdAt})
+                  {expense.requesterName} (
+                  <time dateTime={expense.createdAt}>
+                    {formatTimestamp(expense.createdAt, { locale })}
+                  </time>
+                  )
                 </dd>
               </div>
-
               <div>
                 <dt className="text-small font-semibold text-ink-muted">
                   {t("approver.receipts")}
                 </dt>
                 <dd className="text-small text-ink">
-                  {evidence.length > 0 ? (
-                    <ul className="flex flex-col gap-1">
-                      {evidence.map((item) => (
-                        <li key={item.evidenceId}>
-                          <a
-                            href={`${getApiBaseUrl()}/v1/funds/${expense.fundId}/expenses/${expense.id}/evidence/${item.evidenceId}/download`}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1.5 font-medium text-primary underline-offset-4 hover:underline"
-                          >
-                            {item.fileName}
-                          </a>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <span className="text-ink-muted">{t("approver.noReceipts")}</span>
-                  )}
+                  <ExpenseReceipts
+                    evidence={evidence}
+                    expenseId={expense.id}
+                    fundId={expense.fundId}
+                  />
                 </dd>
               </div>
             </dl>
@@ -288,54 +270,27 @@ export default function ApproverPage({ params }: ApproverPageProps) {
             rejectionReason={expense.rejectionReason}
           />
 
-          {/* Already Decided Banners */}
-          {isSettled ? (
-            <div
-              role="status"
-              className="flex items-center gap-2.5 rounded-card border-2 border-verified-border bg-verified-bg p-4 font-semibold text-verified-ink"
-            >
-              <CheckCircleIcon className="h-6 w-6 shrink-0" />
-              <span>{t("approver.alreadyApproved")}</span>
-            </div>
-          ) : isRejected ? (
-            <div
-              role="status"
-              className="flex items-center gap-2.5 rounded-card border-2 border-rejected-border bg-rejected-bg p-4 font-semibold text-rejected-ink"
-            >
-              <XCircleIcon className="h-6 w-6 shrink-0" />
-              <span>{t("approver.alreadyRejected")}</span>
-            </div>
+          {expense.status === "approved" && ids ? (
+            <ExpenseBankMatch
+              expenseId={ids.expenseId}
+              fundId={ids.fundId}
+              onMatched={() => loadExpense(ids.fundId, ids.expenseId)}
+            />
           ) : null}
 
+          <ApprovalDecisionBanner status={expense.status} />
+
           {/* Decision Action Bar (Mobile thumb zone sticky / Desktop standard) */}
-          {isPending ? (
-            <div className="fixed bottom-0 left-0 right-0 z-40 border-t border-border bg-surface p-3.5 sm:static sm:z-auto sm:border-0 sm:bg-transparent sm:p-0">
-              <div className="mx-auto flex max-w-xl gap-3">
-                <Button
-                  type="button"
-                  variant="primary"
-                  onClick={() => setIsPinOpen(true)}
-                  className="flex-1"
-                >
-                  <CheckCircleIcon className="h-5 w-5 shrink-0" />
-                  <span>{t("approver.approveCta")}</span>
-                </Button>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  onClick={() => setIsRejectOpen(true)}
-                  className="flex-1"
-                >
-                  <XCircleIcon className="h-5 w-5 shrink-0" />
-                  <span>{t("approver.rejectCta")}</span>
-                </Button>
-              </div>
-            </div>
-          ) : null}
+          <ExpenseDecisionBar
+            canApprove={canApprove}
+            canReject={canReject}
+            onApprove={() => setIsPinOpen(true)}
+            onReject={() => setIsRejectOpen(true)}
+          />
 
           {/* PIN Verification Modal */}
           <ApprovalPinModal
-            isOpen={isPinOpen}
+            isOpen={canApprove && isPinOpen}
             onClose={() => setIsPinOpen(false)}
             onConfirm={handleApproveWithPin}
             amountPaise={expense.amountPaise}
@@ -347,7 +302,7 @@ export default function ApproverPage({ params }: ApproverPageProps) {
 
           {/* Rejection Reason Modal */}
           <RejectionModal
-            isOpen={isRejectOpen}
+            isOpen={canReject && isRejectOpen}
             onClose={() => setIsRejectOpen(false)}
             onConfirm={handleRejectWithReason}
             amountPaise={expense.amountPaise}

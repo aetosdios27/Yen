@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { LocaleProvider } from "../i18n";
+import { setApiClient } from "../lib/api-client";
 import { expectNoA11yViolations } from "../test/a11y";
 import { type EvidenceItem, EvidenceUpload } from "./evidence-upload";
 
@@ -132,4 +133,34 @@ describe("EvidenceUpload component", () => {
   it("passes axe accessibility checks on empty state in Hindi", async () => {
     await expectNoA11yViolations(<EvidenceUpload existingEvidence={[]} />, "hi");
   });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  setApiClient(null);
+});
+
+it("uploads multipart evidence through the configured traced client", async () => {
+  const requests: Request[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      requests.push(request);
+      return Response.json(mockEvidenceList[0]);
+    }),
+  );
+  renderWithI18n(<EvidenceUpload fundId="fund-1" expenseId="expense-1" />);
+  fireEvent.change(screen.getByLabelText("Choose file"), {
+    target: { files: [new File(["receipt"], "receipt.pdf", { type: "application/pdf" })] },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Upload evidence" }));
+  await screen.findByText("Stationery Mart");
+  expect(requests).toHaveLength(1);
+  const request = requests[0];
+  expect(request?.url).toBe("http://localhost:3001/v1/funds/fund-1/expenses/expense-1/evidence");
+  expect(request?.credentials).toBe("include");
+  expect(request?.headers.get("traceparent")).toMatch(/^00-/);
+  expect(request?.headers.get("x-request-id")).toBeTruthy();
+  expect(request?.headers.get("Idempotency-Key")).toBeTruthy();
+  expect(request?.headers.get("content-type")).toContain("multipart/form-data; boundary=");
 });

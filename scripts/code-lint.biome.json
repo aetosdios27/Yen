@@ -1,0 +1,22 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.6.6/schema.json",
+  "css": { "parser": { "tailwindDirectives": true } },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "none",
+      "complexity": {
+        "noExcessiveLinesPerFunction": { "level": "error", "options": { "maxLines": 60 } }
+      },
+      "style": {
+        "noJsxLiterals": {
+          "level": "error",
+          "options": {
+            "noStrings": false,
+            "allowedStrings": ["·", "—", ":", "/", "(", ")", ",", "."]
+          }
+        }
+      }
+    }
+  }
+}
