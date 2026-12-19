@@ -224,11 +224,13 @@ export async function fetchExpenseItem(
   fundId: string,
   expenseId: string,
 ): Promise<DashboardExpenseItem | null> {
-  const client = getApiClient();
-  const res = await client.GET("/v1/funds/{fundId}/expenses/{expenseId}", {
+  const res = await getApiClient().GET("/v1/funds/{fundId}/expenses/{expenseId}", {
     params: { path: { fundId, expenseId } },
   });
-  return res.data ? toDashboardExpenseItem(res.data) : null;
+  if (res.data) return toDashboardExpenseItem(res.data);
+  // Missing and forbidden both read as "not found"; anything else is a load failure.
+  if (res.response.status === 404 || res.response.status === 403) return null;
+  throw new Error(res.error?.error?.message ?? "Failed to load expense");
 }
 
 export async function submitExpenseApproval(
@@ -236,8 +238,7 @@ export async function submitExpenseApproval(
   expenseId: string,
   approvalToken: string,
 ): Promise<DashboardExpenseItem> {
-  const client = getApiClient();
-  const res = await client.POST("/v1/funds/{fundId}/expenses/{expenseId}/approve", {
+  const res = await getApiClient().POST("/v1/funds/{fundId}/expenses/{expenseId}/approve", {
     params: {
       path: { fundId, expenseId },
       header: {
@@ -275,8 +276,7 @@ export async function submitExpenseRejection(
   reason: string,
   approvalToken?: string,
 ): Promise<DashboardExpenseItem> {
-  const client = getApiClient();
-  const res = await client.POST("/v1/funds/{fundId}/expenses/{expenseId}/reject", {
+  const res = await getApiClient().POST("/v1/funds/{fundId}/expenses/{expenseId}/reject", {
     params: {
       path: { fundId, expenseId },
       header: {

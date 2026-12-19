@@ -1,7 +1,7 @@
 import { paise } from "@yen/shared";
 import { afterEach, expect, it, vi } from "vitest";
 import { setApiClient } from "./api-client";
-import { createExpenseRequest, fetchFundTreasurerData } from "./expense-service";
+import { createExpenseRequest, fetchExpenseItem, fetchFundTreasurerData } from "./expense-service";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -46,6 +46,18 @@ it("uses ledger money, excludes unreserved drafts from reservations and retains 
 it("fails visibly when ledger balances cannot be read instead of inventing spendable money", async () => {
   respond(503);
   await expect(fetchFundTreasurerData("fund-1")).rejects.toThrow("Ledger unavailable");
+});
+it("reads a missing expense as not found but a server failure as an error", async () => {
+  const status = { value: 404 };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      Response.json({ error: { message: "Server down" } }, { status: status.value }),
+    ),
+  );
+  await expect(fetchExpenseItem("fund-1", "exp-1")).resolves.toBeNull();
+  status.value = 500;
+  await expect(fetchExpenseItem("fund-1", "exp-1")).rejects.toThrow("Server down");
 });
 it("uploads expense receipt evidence through the traced generated API client", async () => {
   const requests: Request[] = [];

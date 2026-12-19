@@ -722,6 +722,12 @@ export const en = {
     rejectedSuccess: "Expense has been rejected",
     alreadyApproved: "This request has already been approved",
     alreadyRejected: "This request has been rejected",
+    notFoundTitle: "Expense not found",
+    notFoundDescription: "This expense request does not exist or you do not have access to it.",
+    loadErrorTitle: "Could not load expense",
+    loadErrorDescription: "Check your connection and try again.",
+    backToOverview: "Back to fund overview",
+    upiNotProvided: "Not provided",
   },
   expenseTimeline: {
     title: "Request progress",

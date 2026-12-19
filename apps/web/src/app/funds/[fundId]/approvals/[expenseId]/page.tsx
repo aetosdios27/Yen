@@ -1,19 +1,21 @@
 "use client";
+// The session cookie belongs to the API origin, so expense details load in the browser.
 
+import { ArrowLeft } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { ApprovalDecisionBanner } from "../../../../../components/approval-decision-banner";
 import { ApprovalPinModal } from "../../../../../components/approval-pin-modal";
-import { Button } from "../../../../../components/button";
 import { ExpenseBankMatch } from "../../../../../components/expense-bank-match";
 import { ExpenseDecisionBar } from "../../../../../components/expense-decision-bar";
-import { ExpenseReceipts } from "../../../../../components/expense-receipts";
 import { ExpenseTimeline } from "../../../../../components/expense-timeline";
-import { AlertTriangleIcon, ClockIcon } from "../../../../../components/icons";
-import { Money } from "../../../../../components/money";
 import { RejectionModal } from "../../../../../components/rejection-modal";
-import { StatusBadge } from "../../../../../components/status-badge";
 import { Toast } from "../../../../../components/toast";
+import { ApprovalDetails } from "../../../../../components/workspace/approval-details";
+import { ApprovalError } from "../../../../../components/workspace/approval-error";
+import { ApprovalSkeleton } from "../../../../../components/workspace/approval-skeleton";
+import { OfflineNotice } from "../../../../../components/workspace/offline-notice";
+import { WorkspaceFrame } from "../../../../../components/workspace/workspace-frame";
 import { useDocumentTitle, useI18n } from "../../../../../i18n";
 import {
   type DashboardExpenseItem,
@@ -23,293 +25,162 @@ import {
   submitExpenseApproval,
   submitExpenseRejection,
 } from "../../../../../lib/expense-service";
-import { formatTimestamp } from "../../../../../lib/format";
 
 export interface ApproverPageProps {
   params: Promise<{ fundId: string; expenseId: string }>;
 }
 
+type Ids = { fundId: string; expenseId: string };
+type ExpenseLoad =
+  | { kind: "loading" }
+  | { kind: "notFound" }
+  | { kind: "error" }
+  | {
+      kind: "ready";
+      expense: DashboardExpenseItem;
+      evidence: readonly ExpenseEvidenceItem[] | null;
+    };
+type ToastState = { heading: string; description: string; tone: "success" | "warning" };
+
 export default function ApproverPage({ params }: ApproverPageProps) {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   useDocumentTitle("approver.title", "approver.fastDecisionNotice");
-
-  const [ids, setIds] = useState<{ fundId: string; expenseId: string } | null>(null);
-  const [expense, setExpense] = useState<DashboardExpenseItem | null>(null);
-  const [evidence, setEvidence] = useState<readonly ExpenseEvidenceItem[] | null>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [isOffline, setIsOffline] = useState(false);
-
-  const [isPinOpen, setIsPinOpen] = useState(false);
-  const [isRejectOpen, setIsRejectOpen] = useState(false);
-  const [toastMessage, setToastMessage] = useState<{
-    heading: string;
-    description: string;
-    tone: "success" | "warning";
-  } | null>(null);
+  const [ids, setIds] = useState<Ids | null>(null);
+  const [load, setLoad] = useState<ExpenseLoad>({ kind: "loading" });
 
   useEffect(() => {
     Promise.resolve(params).then(setIds);
   }, [params]);
 
-  useEffect(() => {
-    const handleOnline = () => setIsOffline(false);
-    const handleOffline = () => setIsOffline(true);
-    window.addEventListener("online", handleOnline);
-    window.addEventListener("offline", handleOffline);
-    if (typeof navigator !== "undefined" && !navigator.onLine) {
-      setIsOffline(true);
-    }
-    return () => {
-      window.removeEventListener("online", handleOnline);
-      window.removeEventListener("offline", handleOffline);
-    };
-  }, []);
-
   const loadExpense = useCallback(async (fundId: string, expenseId: string) => {
-    setLoading(true);
-    setError(null);
+    setLoad({ kind: "loading" });
     try {
-      const [result, bills] = await Promise.all([
+      const [expense, evidence] = await Promise.all([
         fetchExpenseItem(fundId, expenseId),
         fetchExpenseEvidence(fundId, expenseId).catch(() => null),
       ]);
-      if (!result) {
-        setError("Expense not found");
-      } else {
-        setExpense(result);
-        setEvidence(bills);
-      }
+      setLoad(expense ? { kind: "ready", expense, evidence } : { kind: "notFound" });
     } catch {
-      setError("Failed to load expense details");
-    } finally {
-      setLoading(false);
+      setLoad({ kind: "error" });
     }
   }, []);
 
   useEffect(() => {
-    if (ids) {
-      loadExpense(ids.fundId, ids.expenseId);
-    }
+    if (ids) void loadExpense(ids.fundId, ids.expenseId);
   }, [ids, loadExpense]);
 
-  const handleApproveWithPin = async (approvalToken: string) => {
-    if (!ids) return;
-    const updated = await submitExpenseApproval(ids.fundId, ids.expenseId, approvalToken);
-    setExpense(updated);
-    setIsPinOpen(false);
-    setToastMessage({
+  if (!ids) return <ApprovalSkeleton />;
+  const reload = () => void loadExpense(ids.fundId, ids.expenseId);
+
+  return (
+    <WorkspaceFrame fundId={ids.fundId} isOverview={false}>
+      <section className="flex flex-col gap-6 pb-8">
+        <OfflineNotice onRetry={reload} />
+        <nav aria-label="Breadcrumb">
+          <Link
+            href={`/funds/${encodeURIComponent(ids.fundId)}/treasurer`}
+            className="tap-target inline-flex items-center gap-2 text-body font-medium text-ink-muted underline-offset-4 hover:text-ink hover:underline"
+          >
+            <ArrowLeft aria-hidden="true" className="size-5 shrink-0" strokeWidth={1.5} />
+            {t("treasurer.title")}
+          </Link>
+        </nav>
+        {load.kind === "loading" ? <ApprovalSkeleton /> : null}
+        {load.kind === "error" || load.kind === "notFound" ? (
+          <ApprovalError kind={load.kind} fundId={ids.fundId} onRetry={reload} />
+        ) : null}
+        {load.kind === "ready" ? (
+          <ApprovalLoaded
+            ids={ids}
+            expense={load.expense}
+            evidence={load.evidence}
+            onReload={reload}
+            onUpdate={(expense) =>
+              setLoad((cur) => (cur.kind === "ready" ? { ...cur, expense } : cur))
+            }
+          />
+        ) : null}
+      </section>
+    </WorkspaceFrame>
+  );
+}
+
+function ApprovalLoaded(props: {
+  ids: Ids;
+  expense: DashboardExpenseItem;
+  evidence: readonly ExpenseEvidenceItem[] | null;
+  onUpdate: (updated: DashboardExpenseItem) => void;
+  onReload: () => void;
+}) {
+  const { ids, expense, evidence, onUpdate, onReload } = props;
+  const { t } = useI18n();
+  const [modal, setModal] = useState<"none" | "pin" | "reject">("none");
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const canApprove =
+    expense.status === "submitted" && expense.viewerPermissions?.canApprove === true;
+  const canReject = expense.status === "submitted" && expense.viewerPermissions?.canReject === true;
+  const close = () => setModal("none");
+
+  const handleApprove = async (token: string) => {
+    const updated = await submitExpenseApproval(ids.fundId, ids.expenseId, token);
+    onUpdate(updated);
+    close();
+    setToast({
       heading: t("approver.approvedSuccess"),
       description: `${updated.payeeName} · ${updated.purpose}`,
       tone: "success",
     });
   };
-
-  const handleRejectWithReason = async (reason: string) => {
-    if (!ids) return;
+  const handleReject = async (reason: string) => {
     const updated = await submitExpenseRejection(ids.fundId, ids.expenseId, reason);
-    setExpense(updated);
-    setIsRejectOpen(false);
-    setToastMessage({
+    onUpdate(updated);
+    close();
+    setToast({
       heading: t("approver.rejectedSuccess"),
-      description: `Reason: ${reason}`,
+      description: t("expenseTimeline.stateRejectedDesc", { reason }),
       tone: "warning",
     });
   };
 
-  const canApprove =
-    expense?.status === "submitted" && expense.viewerPermissions?.canApprove === true;
-  const canReject =
-    expense?.status === "submitted" && expense.viewerPermissions?.canReject === true;
-  const isSettled = expense?.status === "settled" || expense?.status === "approved";
-  const isRejected = expense?.status === "rejected";
-
   return (
-    <section className="mx-auto flex w-full max-w-2xl flex-col gap-5 pb-28 sm:pb-8">
-      {/* Toast Notification */}
-      {toastMessage ? (
+    <>
+      {toast ? (
         <Toast
-          title={toastMessage.heading}
-          description={toastMessage.description}
-          tone={toastMessage.tone}
-          onClose={() => setToastMessage(null)}
+          title={toast.heading}
+          description={toast.description}
+          tone={toast.tone}
+          onClose={() => setToast(null)}
         />
       ) : null}
-
-      {/* Nav back */}
-      <nav aria-label="Breadcrumb">
-        <Link
-          href={ids ? `/funds/${ids.fundId}/treasurer` : "/"}
-          className="tap-target inline-flex items-center text-small font-semibold text-primary underline-offset-4 hover:underline"
-        >
-          ← {t("treasurer.title")}
-        </Link>
-      </nav>
-
-      {/* Offline banner */}
-      {isOffline ? (
-        <div
-          role="status"
-          aria-live="polite"
-          className="flex items-center gap-3 rounded-control border-2 border-unmatched-border bg-unmatched-bg p-3 text-small font-medium text-unmatched-ink"
-        >
-          <AlertTriangleIcon className="h-5 w-5 shrink-0" />
-          <div className="flex-1">
-            <p>{t("treasurer.offlineNotice")}</p>
-          </div>
-          {ids ? (
-            <button
-              type="button"
-              onClick={() => loadExpense(ids.fundId, ids.expenseId)}
-              className="tap-target rounded px-2 text-small font-semibold underline underline-offset-4"
-            >
-              {t("treasurer.retry")}
-            </button>
-          ) : null}
-        </div>
+      <ApprovalDetails expense={expense} evidence={evidence} />
+      <ApprovalDecisionBanner status={expense.status} />
+      <ExpenseDecisionBar
+        canApprove={canApprove}
+        canReject={canReject}
+        onApprove={() => setModal("pin")}
+        onReject={() => setModal("reject")}
+      />
+      {expense.status === "approved" ? (
+        <ExpenseBankMatch expenseId={ids.expenseId} fundId={ids.fundId} onMatched={onReload} />
       ) : null}
-
-      {/* Loading state */}
-      {loading ? (
-        <div
-          role="status"
-          aria-busy="true"
-          className="flex flex-col items-center gap-3 rounded-card border border-border bg-surface p-8 text-center"
-        >
-          <ClockIcon className="h-8 w-8 motion-safe:animate-spin text-primary" />
-          <p className="text-body font-medium text-ink-muted">{t("common.loading")}...</p>
-        </div>
-      ) : error || !expense ? (
-        /* Error / Not Found */
-        <div
-          role="alert"
-          className="flex flex-col items-center gap-3 rounded-card border border-danger bg-surface p-6 text-center"
-        >
-          <AlertTriangleIcon className="h-10 w-10 text-danger" />
-          <h1 className="text-title font-bold text-ink">{error ?? "Expense not found"}</h1>
-          {ids ? (
-            <Button
-              type="button"
-              variant="primary"
-              onClick={() => loadExpense(ids.fundId, ids.expenseId)}
-            >
-              {t("treasurer.retry")}
-            </Button>
-          ) : null}
-        </div>
-      ) : (
-        <>
-          {/* Request and decision state */}
-          <div className="flex flex-col gap-2">
-            <div className="flex items-center justify-between gap-2">
-              <h1 className="text-[1.75rem] font-semibold tracking-tight text-ink">
-                {t("approver.title")}
-              </h1>
-              <StatusBadge status={isSettled ? "verified" : isRejected ? "rejected" : "pending"} />
-            </div>
-            <div className="flex items-baseline justify-between gap-3">
-              <Money amount={expense.amountPaise} className="text-[1.75rem]" />
-            </div>
-          </div>
-
-          {/* Expense Summary Details */}
-          <div className="rounded-card border border-border bg-surface p-5">
-            <dl className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div>
-                <dt className="text-small font-semibold text-ink-muted">{t("approver.payee")}</dt>
-                <dd className="text-body font-bold text-ink">{expense.payeeName}</dd>
-              </div>
-              <div>
-                <dt className="text-small font-semibold text-ink-muted">{t("approver.upiVpa")}</dt>
-                <dd className="font-mono text-body font-medium text-ink">{expense.payeeUpi}</dd>
-              </div>
-              <div className="sm:col-span-2">
-                <dt className="text-small font-semibold text-ink-muted">{t("approver.purpose")}</dt>
-                <dd className="text-body text-ink">{expense.purpose}</dd>
-              </div>
-              <div>
-                <dt className="text-small font-semibold text-ink-muted">
-                  {t("approver.requestedBy")}
-                </dt>
-                <dd className="text-small font-medium text-ink">
-                  {expense.requesterName} (
-                  <time dateTime={expense.createdAt}>
-                    {formatTimestamp(expense.createdAt, { locale })}
-                  </time>
-                  )
-                </dd>
-              </div>
-              <div>
-                <dt className="text-small font-semibold text-ink-muted">
-                  {t("approver.receipts")}
-                </dt>
-                <dd className="text-small text-ink">
-                  <ExpenseReceipts
-                    evidence={evidence}
-                    expenseId={expense.id}
-                    fundId={expense.fundId}
-                  />
-                </dd>
-              </div>
-            </dl>
-          </div>
-
-          {/* Request Status & Timeline View */}
-          <ExpenseTimeline
-            status={expense.status}
-            amountPaise={expense.amountPaise}
-            payeeName={expense.payeeName}
-            createdAt={expense.createdAt}
-            submittedAt={expense.submittedAt}
-            holdReservedAt={expense.holdReservedAt}
-            approvals={expense.approvals}
-            approvalsCount={expense.approvalsCount}
-            requiredQuorum={expense.requiredQuorum}
-            settledAt={expense.settledAt}
-            rejectedAt={expense.rejectedAt}
-            rejectionReason={expense.rejectionReason}
-          />
-
-          {expense.status === "approved" && ids ? (
-            <ExpenseBankMatch
-              expenseId={ids.expenseId}
-              fundId={ids.fundId}
-              onMatched={() => loadExpense(ids.fundId, ids.expenseId)}
-            />
-          ) : null}
-
-          <ApprovalDecisionBanner status={expense.status} />
-
-          {/* Decision Action Bar (Mobile thumb zone sticky / Desktop standard) */}
-          <ExpenseDecisionBar
-            canApprove={canApprove}
-            canReject={canReject}
-            onApprove={() => setIsPinOpen(true)}
-            onReject={() => setIsRejectOpen(true)}
-          />
-
-          {/* PIN Verification Modal */}
-          <ApprovalPinModal
-            isOpen={canApprove && isPinOpen}
-            onClose={() => setIsPinOpen(false)}
-            onConfirm={handleApproveWithPin}
-            amountPaise={expense.amountPaise}
-            payeeName={expense.payeeName}
-            fundId={ids?.fundId}
-            targetId={ids?.expenseId}
-            action="expense:approve"
-          />
-
-          {/* Rejection Reason Modal */}
-          <RejectionModal
-            isOpen={canReject && isRejectOpen}
-            onClose={() => setIsRejectOpen(false)}
-            onConfirm={handleRejectWithReason}
-            amountPaise={expense.amountPaise}
-            payeeName={expense.payeeName}
-          />
-        </>
-      )}
-    </section>
+      <ExpenseTimeline {...expense} />
+      <ApprovalPinModal
+        isOpen={canApprove && modal === "pin"}
+        onClose={close}
+        onConfirm={handleApprove}
+        amountPaise={expense.amountPaise}
+        payeeName={expense.payeeName}
+        fundId={ids.fundId}
+        targetId={ids.expenseId}
+        action="expense:approve"
+      />
+      <RejectionModal
+        isOpen={canReject && modal === "reject"}
+        onClose={close}
+        onConfirm={handleReject}
+        amountPaise={expense.amountPaise}
+        payeeName={expense.payeeName}
+      />
+    </>
   );
 }
