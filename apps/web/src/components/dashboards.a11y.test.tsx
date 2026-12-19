@@ -185,6 +185,10 @@ describe("Dashboard and Approver A11y & Navigation", () => {
     async (locale) => {
       vi.spyOn(apiClientModule, "getApiClient").mockReturnValue({
         GET: vi.fn().mockImplementation((path: string) => {
+          if (path.includes("/balances"))
+            return Promise.resolve({
+              data: { bankPaise: "500000", reservedPaise: "45000", availablePaise: "455000" },
+            });
           if (path.includes("/summary")) {
             return Promise.resolve({
               response: { status: 200 },
@@ -239,7 +243,7 @@ describe("Dashboard and Approver A11y & Navigation", () => {
           </LocaleProvider>,
         );
         await waitFor(() => {
-          expect(screen.getByRole("list")).toBeDefined();
+          expect(screen.getByText("हार्डवेयर स्टोर")).toBeDefined();
         });
         expect(await runAxe(container)).toHaveNoViolations();
       } finally {

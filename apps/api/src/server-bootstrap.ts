@@ -13,7 +13,7 @@ import {
 import { PostgresAlertStore } from "./alert-store.js";
 import { createApp } from "./app.js";
 import { createOtpDeliveryProvider, PostgresAuthStore } from "./auth/index.js";
-import { type CleanupScheduler, startCleanupScheduler } from "./cleanup-scheduler.js";
+import { type CleanupScheduler, startPostgresMaintenance } from "./cleanup-scheduler.js";
 import { createClientIpResolver, type TrustedProxyHeader } from "./client-ip.js";
 import { rateLimits } from "./config.js";
 import { createDatabaseReady } from "./database-ready.js";
@@ -24,8 +24,8 @@ import { PostgresDisplayNameStore } from "./display-name-store.js";
 import { PostgresDonationPledgeStore } from "./donation-store.js";
 import { PostgresEvidenceStore } from "./evidence-store-postgres.js";
 import { PostgresExpenseObjectionStore } from "./expense-objections.js";
-import { PostgresExpenseStore } from "./expense-store.js";
 import { FileSystemStorageAdapter } from "./filesystem-storage.js";
+import { ledgerDependencies } from "./fund-balances.js";
 import { PostgresFundStore } from "./fund-store.js";
 import { collectHealth } from "./health.js";
 import { createServerLifecycle, type ServerLifecycle, shutdownOnSignal } from "./lifecycle.js";
@@ -323,25 +323,10 @@ export async function startServer(
       }
     : undefined;
 
-  // Memory stores reclaim expired entries themselves; only the shared Postgres tables grow.
-  const cleanup = postgresStores
-    ? startCleanupScheduler(
-        [
-          {
-            name: "idempotency_keys",
-            run: (now, limit) => postgresStores.idempotencyStore.sweep(now, limit),
-          },
-          {
-            name: "rate_limits",
-            run: (now, limit) => postgresStores.rateLimitStore.prune(now, limit),
-          },
-        ],
-        {
-          intervalMs: resolvedConfig.CLEANUP_INTERVAL_MS,
-          onFailure: (failure) => process.stderr.write(`${JSON.stringify(failure)}\n`),
-        },
-      )
-    : undefined;
+  const cleanup =
+    postgresStores && sql
+      ? startPostgresMaintenance(sql, postgresStores, resolvedConfig.CLEANUP_INTERVAL_MS)
+      : undefined;
 
   const deliveryProviders =
     resolvedConfig.DELIVERY_PROVIDER === "external"
@@ -417,7 +402,7 @@ export async function startServer(
     ...(sql ? { fundSubscriptionStore: new PostgresFundSubscriptionStore(sql) } : {}),
     ...(sql ? { reconciliationStore: new PostgresReconciliationStore(sql) } : {}),
     ...(sql ? { displayNameStore: new PostgresDisplayNameStore(sql) } : {}),
-    ...(sql ? { expenseStore: new PostgresExpenseStore(sql) } : {}),
+    ...ledgerDependencies(sql),
     ...(sql ? { fundStore: new PostgresFundStore(sql) } : {}),
     ...(sql ? { alertStore: new PostgresAlertStore(sql) } : {}),
     ...(sql && evidenceStorage

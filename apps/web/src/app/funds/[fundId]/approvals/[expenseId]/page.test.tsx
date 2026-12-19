@@ -6,6 +6,7 @@ import { LocaleProvider } from "../../../../../i18n";
 import * as apiClientModule from "../../../../../lib/api-client";
 import { getApiBaseUrl } from "../../../../../lib/api-client";
 import * as expenseService from "../../../../../lib/expense-service";
+import { formatDate, formatTime } from "../../../../../lib/format";
 import ApproverPage from "./page";
 
 describe("ApproverPage", () => {
@@ -36,6 +37,7 @@ describe("ApproverPage", () => {
                 description: "Replacement water valve and pipe fittings",
                 recipientRef: "Ramesh Hardware (ramesh@upi)",
                 status: "submitted",
+                viewerPermissions: { canApprove: true, canReject: true },
                 evidence: [{ evidenceId: "INV-2026-441" }],
                 approvalsCount: 1,
                 approvals: [
@@ -60,6 +62,7 @@ describe("ApproverPage", () => {
                 description: "Rewiring main courtyard breaker box",
                 recipientRef: "Shakti Electricians (shakti@okhdfcbank)",
                 status: "submitted",
+                viewerPermissions: { canApprove: true, canReject: true },
                 evidence: [{ evidenceId: "BILL-8902" }],
                 approvalsCount: 0,
                 approvals: [],
@@ -138,6 +141,137 @@ describe("ApproverPage", () => {
     expect(screen.getByRole("button", { name: "Reject" })).toBeTruthy();
     expect(screen.queryByText(/Demo data:/)).toBeNull();
     expect(screen.getByText("Request progress")).toBeTruthy();
+  });
+
+  it.each([
+    [
+      "donor",
+      "submitted",
+      { canApprove: false, canReject: false },
+      { approve: false, reject: false },
+    ],
+    [
+      "treasurer",
+      "submitted",
+      { canApprove: false, canReject: false },
+      { approve: false, reject: false },
+    ],
+    [
+      "requester",
+      "submitted",
+      { canApprove: false, canReject: false },
+      { approve: false, reject: false },
+    ],
+    [
+      "prior approver",
+      "submitted",
+      { canApprove: false, canReject: false },
+      { approve: false, reject: false },
+    ],
+    [
+      "approver viewing a draft",
+      "draft",
+      { canApprove: true, canReject: true },
+      { approve: false, reject: false },
+    ],
+    ["viewer without permissions field", "submitted", undefined, { approve: false, reject: false }],
+    [
+      "owner-vouched or reject-only viewer",
+      "submitted",
+      { canApprove: false, canReject: true },
+      { approve: false, reject: true },
+    ],
+    [
+      "approver viewing a submitted expense",
+      "submitted",
+      { canApprove: true, canReject: true },
+      { approve: true, reject: true },
+    ],
+  ] as const)(
+    "shows the permitted decision controls for %s",
+    async (_role, status, viewerPermissions, expected) => {
+      vi.mocked(apiClientModule.getApiClient().GET).mockImplementation((path: string) => {
+        if (path.endsWith("/evidence")) {
+          return Promise.resolve({ response: new Response(), data: { evidence: [] } });
+        }
+        return Promise.resolve({
+          data: {
+            id: "exp-role",
+            fundId: "demo-fund",
+            status,
+            amountPaise: "45000",
+            description: "Water valve",
+            ...(viewerPermissions ? { viewerPermissions } : {}),
+          },
+          response: new Response(),
+        });
+      });
+      render(
+        <LocaleProvider initialLocale="en">
+          <ApproverPage params={Promise.resolve({ fundId: "demo-fund", expenseId: "exp-role" })} />
+        </LocaleProvider>,
+      );
+      await screen.findByText("Water valve");
+      expect(Boolean(screen.queryByRole("button", { name: "Approve" }))).toBe(expected.approve);
+      expect(Boolean(screen.queryByRole("button", { name: "Reject" }))).toBe(expected.reject);
+    },
+  );
+
+  it("hides decision controls after an approver signs and the refreshed detail revokes eligibility", async () => {
+    const user = userEvent.setup();
+    const getMock = vi.mocked(apiClientModule.getApiClient().GET);
+    let approved = false;
+    getMock.mockImplementation((path: string) => {
+      if (path.endsWith("/evidence")) {
+        return Promise.resolve({ response: { status: 200 }, data: { evidence: [] } });
+      }
+      return Promise.resolve({
+        response: { status: 200 },
+        data: {
+          id: "exp-101",
+          fundId: "demo-fund",
+          amountPaise: "45000",
+          description: "Water valve",
+          recipientRef: "Ramesh Hardware (ramesh@upi)",
+          status: "submitted",
+          approvalsCount: approved ? 1 : 0,
+          viewerPermissions: { canApprove: !approved, canReject: !approved },
+        },
+      });
+    });
+    vi.mocked(apiClientModule.getApiClient().POST).mockImplementation((path: string) => {
+      if (path === "/v1/auth/pin/verify") {
+        return Promise.resolve({
+          response: { status: 200 },
+          data: { approvalToken: "token_verified_123", expiresAt: "2026-10-29T14:00:00Z" },
+        });
+      }
+      if (path.endsWith("/approve")) {
+        approved = true;
+        return Promise.resolve({
+          response: { status: 200 },
+          data: { status: "submitted", expenseId: "exp-101", approvalsCount: 1 },
+        });
+      }
+      return Promise.resolve({ response: { status: 200 }, data: {} });
+    });
+
+    render(
+      <LocaleProvider initialLocale="en">
+        <ApproverPage params={Promise.resolve({ fundId: "demo-fund", expenseId: "exp-101" })} />
+      </LocaleProvider>,
+    );
+
+    await screen.findByRole("button", { name: "Approve" });
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await user.type(screen.getByLabelText("Approval PIN"), "123456");
+    await user.click(screen.getByRole("button", { name: "Confirm approval" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Expense successfully approved")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Reject" })).toBeNull();
+    });
   });
 
   it("links the receipt to the evidence download endpoint", async () => {
@@ -278,4 +412,50 @@ describe("ApproverPage", () => {
       expect(screen.getByText("Ramesh Hardware")).toBeTruthy();
     });
   });
+
+  it.each(["en", "hi"] as const)(
+    "formats Requested by and timeline ISO timestamps via src/lib/format in %s",
+    async (locale) => {
+      const createdIso = "2026-11-15T13:42:00Z";
+      const approvedIso = "2026-11-15T14:15:00Z";
+      vi.spyOn(expenseService, "fetchExpenseItem").mockResolvedValueOnce({
+        id: "exp-iso",
+        fundId: "demo-fund",
+        amountPaise: paise(45000),
+        payeeName: "Ramesh Hardware",
+        payeeUpi: "ramesh@upi",
+        purpose: "Pump repair",
+        status: "submitted",
+        requesterId: "usr-1",
+        requesterName: "Treasurer",
+        createdAt: createdIso,
+        submittedAt: createdIso,
+        approvals: [{ approverId: "appr-1", approverName: "Asha Rao", approvedAt: approvedIso }],
+        requiredQuorum: 2,
+      });
+
+      render(
+        <LocaleProvider initialLocale={locale}>
+          <ApproverPage params={Promise.resolve({ fundId: "demo-fund", expenseId: "exp-iso" })} />
+        </LocaleProvider>,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText("Ramesh Hardware")).toBeTruthy();
+      });
+
+      const formattedCreated = `${formatDate(createdIso, { locale })}, ${formatTime(createdIso, { locale })}`;
+      const formattedApproved = `${formatDate(approvedIso, { locale })}, ${formatTime(approvedIso, { locale })}`;
+      expect(screen.queryByText(new RegExp(createdIso))).toBeNull();
+      expect(screen.queryByText(new RegExp(approvedIso))).toBeNull();
+      expect(
+        screen.getByText(
+          (_, node) =>
+            node?.tagName === "DD" && node.textContent === `Treasurer (${formattedCreated})`,
+        ),
+      ).toBeTruthy();
+      expect(screen.getAllByText(formattedCreated).length).toBeGreaterThanOrEqual(2);
+      expect(screen.getByText(formattedApproved)).toBeTruthy();
+    },
+  );
 });

@@ -5,6 +5,7 @@ import { useMemo, useState } from "react";
 import { type MessageKey, useI18n } from "../../i18n";
 import { formatDate as formatDateForLocale } from "../../lib/format";
 import { cn } from "../cn";
+import { resolveTimelineTitle } from "./timeline-messages";
 import type { PublicTimelineEntry, SpendingCategoryId } from "./types";
 import { VerifiedBadge } from "./verified-badge";
 
@@ -53,8 +54,6 @@ export function FundTimeline({ timeline, fundId, onOpenExplainer, className }: F
     }
     return timeline;
   }, [timeline, filter]);
-
-  const formatDate = (isoString: string) => formatDateForLocale(isoString, locale);
 
   return (
     <section
@@ -152,12 +151,12 @@ export function FundTimeline({ timeline, fundId, onOpenExplainer, className }: F
                     ) : null}
 
                     <time dateTime={entry.dateTime} className="text-small text-ink-muted">
-                      · {formatDate(entry.dateTime)}
+                      · {formatDateForLocale(entry.dateTime, locale)}
                     </time>
                   </div>
 
                   <h3 className="mt-1.5 text-body font-bold text-ink">
-                    {entry.type === "refund" ? t("fund.refundDetail") : entry.title}
+                    {resolveTimelineTitle(entry.title, entry.type, t)}
                   </h3>
 
                   {entry.description ? (

@@ -1,0 +1,87 @@
+# Default-deny: exclude everything unless explicitly required to build @yen/api
+# and run its runtime dependencies plus @yen/db migrations.
+*
+
+# Root workspace configuration, lockfile, TypeScript base config, and patches
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!tsconfig.base.json
+!patches
+
+# Workspace packages: keep manifests for every workspace so pnpm --frozen-lockfile
+# validates all lockfile importers, and keep sources only for @yen/api and its
+# runtime workspace dependency closure.
+!apps
+apps/*
+!apps/api
+!apps/web
+apps/web/*
+!apps/web/package.json
+
+!contracts
+contracts/*
+!contracts/package.json
+
+!packages
+packages/*
+!packages/api-client
+packages/api-client/*
+!packages/api-client/package.json
+!packages/db
+!packages/eventlog
+!packages/identity
+packages/identity/*
+!packages/identity/package.json
+!packages/ledger
+!packages/load-tests
+packages/load-tests/*
+!packages/load-tests/package.json
+!packages/notifications
+!packages/policy
+!packages/queue
+!packages/shared
+!packages/verifier
+packages/verifier/*
+!packages/verifier/package.json
+
+# Exclude local dependencies, build outputs, secrets, docs, tests, and dev-only files
+**/node_modules
+**/dist
+**/.turbo
+**/coverage
+**/.env
+**/.env.*
+**/.data
+**/.npmrc
+**/*.tsbuildinfo
+**/*.log
+**/.DS_Store
+**/*.md
+**/*.test.ts
+**/*.test.tsx
+**/*.test.mts
+**/*.test.mjs
+**/*.test-d.ts
+**/*.test-helper.ts
+**/vitest.config.*
+**/src/test
+**/src/test-utils
+**/test-vectors
+apps/api/openapi
+apps/api/turbo.json
+apps/api/src/reconciliation/fixtures
+apps/api/scripts/load-test.ts
+apps/api/scripts/openapi.ts
+apps/api/scripts/software-authenticator-fixture.ts
+apps/api/src/mock-app.ts
+apps/api/src/mock-server.ts
+apps/api/src/test-worker.ts
+packages/db/turbo.json
+packages/ledger/scripts
+packages/ledger/src/schema.sql
+packages/ledger/turbo.json
+packages/notifications/scripts
+packages/queue/src/anvil-crash-child.mjs
+packages/queue/src/test-child-worker.ts
+packages/queue/src/test-utils.ts

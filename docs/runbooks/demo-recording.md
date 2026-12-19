@@ -105,11 +105,13 @@ Seeded donations (all verified against bank transactions in the seed):
 | Vikram Malhotra | 2,00,000 INR | 123456789013 |
 | Sunita Rao      | 1,00,000 INR | 123456789014 |
 
-Ledger balance after the seeded paid expense: 4,65,000.00 INR, zero-sum
-verified, 23 chained audit events. The public fund page counts only the three
-matched donations (5,00,000.00 INR raised, nothing spent) because the seeded
-expenses live in `expense_requests`, which the API does not read; spending
-shows up once the journey below reconciles an expense.
+Ledger balance after the seeded paid expense: 4,65,000.00 INR (5,00,000.00 INR
+raised, 35,000.00 INR spent, 1,00,000.00 INR reserved across the seeded
+approved and submitted expenses, 3,65,000.00 INR spendable), zero-sum verified,
+23 chained audit events. The seeded expenses live in `expenses` with matching
+`expense_approvals`, `konto_holds`, and bank debit linkage, so the API
+endpoints, treasurer console, approval screens, and public fund page all
+reflect them immediately after reset.
 
 Seeded expenses:
 
@@ -369,7 +371,8 @@ Notes, all verified against the code:
    http://localhost:3000/funds/01940000-0000-7000-8000-000000000002 logged
    out, after the worker has anchored the Journey 1 and Journey 2 records
    (about two minutes after the reconciliation). Show the fund header, the
-   money summary (raised, spent 12,500.00 INR, balance) and the activity
+   money summary (raised, spent 47,500.00 INR including the seeded paid expense
+   and the Journey 2 expense, balance) and the activity
    timeline; each entry carries a verified badge that links to the proof page
    with `?recordId=...&fundId=...`
    (`apps/web/src/components/fund/verified-badge.tsx`).
@@ -430,9 +433,9 @@ Recording tips:
 - Reset between every retake: `pnpm demo:reset`, restart `pnpm dev:full`,
   sign in again as in section 4, then re-record the affected journey only.
 - Rehearse the whole story unattended with `pnpm e2e:demo` (section 12).
-- The three seeded expenses live in the `expense_requests` table, which the
-  API does not read; the treasurer console and approval screens list only
-  expenses created through the app (Journey 2). Create a fresh one per take.
+- The seeded expenses live in `expenses` alongside `expense_approvals` and
+  `konto_holds`, so the treasurer console already displays the pending and
+  approved fixtures after reset; Journey 2 creates a fresh expense per take.
 
 ## 11. Troubleshooting
 

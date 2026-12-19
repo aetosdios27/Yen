@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useI18n } from "../../i18n";
+import { formatTimestamp } from "../../lib/format";
 import { cn } from "../cn";
 import { FundHeader } from "./fund-header";
 import { FundTimeline } from "./fund-timeline";
@@ -28,7 +29,7 @@ export function PublicFundView({ fund, className }: PublicFundViewProps) {
           role="status"
           className="rounded-card border-2 border-pending-border bg-pending-bg p-4 text-small text-pending-ink"
         >
-          {t("fund.savedCopy", { time: new Date(fund.dataAsOf).toLocaleString(locale) })}
+          {t("fund.savedCopy", { time: formatTimestamp(fund.dataAsOf, { locale }) })}
         </p>
       )}
 
