@@ -3,6 +3,7 @@
 import { validateGstinChecksum } from "@yen/shared";
 import { type ChangeEvent, useEffect, useId, useRef, useState } from "react";
 import { useI18n } from "../i18n";
+import { getApiClient } from "../lib/api-client";
 import { Button } from "./button";
 import { cn } from "./cn";
 import {
@@ -59,10 +60,12 @@ function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+const EMPTY_EVIDENCE: readonly EvidenceItem[] = [];
+
 export function EvidenceUpload({
   fundId,
   expenseId,
-  existingEvidence = [],
+  existingEvidence = EMPTY_EVIDENCE,
   onUpload,
   onSuccess,
   onError,
@@ -181,38 +184,20 @@ export function EvidenceUpload({
           createdAt: new Date().toISOString(),
         };
       } else if (fundId && expenseId) {
-        // Direct API upload via standard endpoint
-        const res = await fetch(`/v1/funds/${fundId}/expenses/${expenseId}/evidence`, {
-          method: "POST",
-          body: formData,
+        const res = await getApiClient().POST("/v1/funds/{fundId}/expenses/{expenseId}/evidence", {
+          params: { path: { fundId, expenseId } },
+          headers: { "Idempotency-Key": crypto.randomUUID() },
+          body: { file: selectedFile.name },
+          bodySerializer: () => formData,
         });
-
-        if (!res.ok) {
-          const errData = (await res.json().catch(() => null)) as {
-            error?: { message?: string; details?: Array<{ message: string }> };
-          } | null;
-          throw new Error(
-            errData?.error?.details?.[0]?.message ??
-              errData?.error?.message ??
-              t("evidence.errors.uploadFailed"),
-          );
+        if (res.error) {
+          throw new Error(res.error.error.details?.[0]?.message ?? res.error.error.message);
         }
-
+        if (!res.data) throw new Error(t("evidence.errors.uploadFailed"));
         setUploadProgress(90);
-        createdItem = (await res.json()) as EvidenceItem;
+        createdItem = res.data;
       } else {
-        // Mock success fallback for preview / standalone usage
-        await new Promise((resolve) => setTimeout(resolve, 300));
-        createdItem = {
-          evidenceId: crypto.randomUUID(),
-          fileSha256: "preview-hash",
-          mimeType: selectedFile.type,
-          fileSizeBytes: selectedFile.size,
-          vendorName: vendorName.trim() || undefined,
-          gstin: gstin.trim().toUpperCase() || undefined,
-          invoiceNumber: invoiceNumber.trim() || undefined,
-          createdAt: new Date().toISOString(),
-        };
+        throw new Error(t("evidence.errors.uploadFailed"));
       }
 
       setUploadProgress(100);

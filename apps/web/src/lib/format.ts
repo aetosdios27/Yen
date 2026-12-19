@@ -75,3 +75,9 @@ export function formatDateTime(iso: string, locale: Locale): string {
     minute: "2-digit",
   }).format(date);
 }
+
+export function formatTimestamp(iso: string, options: DateOptions | Locale = {}): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return `${formatDate(iso, options)}, ${formatTime(iso, options)}`;
+}

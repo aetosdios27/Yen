@@ -4,7 +4,9 @@ import type {
   ExpenseTimelineApproval,
   ExpenseTimelineStatus,
 } from "../components/expense-timeline";
-import { getApiBaseUrl, getApiClient } from "./api-client";
+import { getApiClient } from "./api-client";
+import { attachBill, type ExpenseAttempt, prepareDraft } from "./expense-attempt";
+import { fetchFundBalances } from "./fund-balances";
 
 export interface DashboardExpenseItem {
   readonly id: string;
@@ -15,6 +17,7 @@ export interface DashboardExpenseItem {
   readonly purpose: string;
   readonly receiptRef?: string | undefined;
   readonly status: ExpenseTimelineStatus;
+  readonly viewerPermissions?: { canApprove: boolean; canReject: boolean };
   readonly requesterId: string;
   readonly requesterName: string;
   readonly createdAt: string;
@@ -57,6 +60,7 @@ export function toDashboardExpenseItem(exp: {
   paidAt?: string | null;
   createdAt?: string;
   updatedAt?: string;
+  viewerPermissions?: { canApprove: boolean; canReject: boolean };
   requesterId?: string;
   evidence?: readonly { evidenceId: string }[];
 }): DashboardExpenseItem {
@@ -97,8 +101,9 @@ export function toDashboardExpenseItem(exp: {
     payeeName,
     payeeUpi,
     purpose: exp.description ?? "",
-    receiptRef: exp.evidence?.[0]?.evidenceId ? exp.evidence[0].evidenceId : undefined,
+    receiptRef: exp.evidence?.[0]?.evidenceId,
     status,
+    ...(exp.viewerPermissions && { viewerPermissions: exp.viewerPermissions }),
     requesterId: exp.requesterId ?? "requester",
     requesterName: "Treasurer",
     createdAt: exp.createdAt ?? new Date().toISOString(),
@@ -115,9 +120,10 @@ export function toDashboardExpenseItem(exp: {
 
 export async function fetchFundTreasurerData(fundId: string): Promise<FundTreasurerData> {
   const client = getApiClient();
-  const [summaryRes, expensesRes] = await Promise.all([
+  const [summaryRes, expensesRes, balances] = await Promise.all([
     client.GET("/v1/funds/{fundId}/public/summary", { params: { path: { fundId } } }),
     client.GET("/v1/funds/{fundId}/expenses", { params: { path: { fundId } } }),
+    fetchFundBalances(fundId),
   ]);
 
   if (summaryRes.error) {
@@ -129,20 +135,17 @@ export async function fetchFundTreasurerData(fundId: string): Promise<FundTreasu
 
   const allExpenses = (expensesRes.data ?? []).map(toDashboardExpenseItem);
   const pending = allExpenses.filter(
-    (e) => e.status === "draft" || e.status === "submitted" || e.status === "hold_reserved",
+    (e) =>
+      e.status === "draft" ||
+      e.status === "submitted" ||
+      e.status === "hold_reserved" ||
+      e.status === "approved",
   );
-
-  const totalBalancePaise = paise(
-    Number(summaryRes.data.raisedPaise ?? "0") - Number(summaryRes.data.spentPaise),
-  );
-  const heldPaise = pending.reduce((sum, e) => sum + e.amountPaise, 0);
-  const spendableBalancePaise = paise(Math.max(0, totalBalancePaise - heldPaise));
 
   return {
     fundId,
     fundName: summaryRes.data.name ?? `Community Fund (${fundId})`,
-    totalBalancePaise,
-    spendableBalancePaise,
+    ...balances,
     pendingExpenses: pending,
   };
 }
@@ -154,31 +157,6 @@ export interface ExpenseEvidenceItem {
   readonly fileSha256: string;
 }
 
-async function uploadExpenseBill(
-  fundId: string,
-  expenseId: string,
-  file: File,
-  vendorName: string,
-): Promise<void> {
-  const form = new FormData();
-  form.append("file", file);
-  form.append("vendorName", vendorName);
-  const res = await fetch(`${getApiBaseUrl()}/v1/funds/${fundId}/expenses/${expenseId}/evidence`, {
-    method: "POST",
-    headers: { "Idempotency-Key": crypto.randomUUID() },
-    body: form,
-    credentials: "include",
-  });
-  if (!res.ok) {
-    const body = (await res.json().catch(() => null)) as {
-      error?: { message?: string; details?: { message?: string }[] };
-    } | null;
-    throw new Error(
-      body?.error?.details?.[0]?.message ?? body?.error?.message ?? "Bill upload failed",
-    );
-  }
-}
-
 export async function fetchExpenseEvidence(
   fundId: string,
   expenseId: string,
@@ -186,20 +164,39 @@ export async function fetchExpenseEvidence(
   const res = await getApiClient().GET("/v1/funds/{fundId}/expenses/{expenseId}/evidence", {
     params: { path: { fundId, expenseId } },
   });
-  return res.data?.evidence ?? [];
+  if (!res.data) throw new Error("Unable to load receipts");
+  return res.data.evidence;
 }
 
 export async function createExpenseRequest(
   fundId: string,
   submission: ValidatedExpenseSubmission,
+  attempt: ExpenseAttempt = {},
 ): Promise<DashboardExpenseItem> {
+  const draft = prepareDraft(attempt, fundId, submission);
+  if (!draft.expenseId) draft.expenseId = await createDraft(fundId, submission, draft.createKey);
+  const path = { fundId, expenseId: draft.expenseId };
+  await attachBill(path, draft, submission);
+  const result = await getApiClient().POST("/v1/funds/{fundId}/expenses/{expenseId}/submit", {
+    params: { path, header: { "Idempotency-Key": draft.submitKey } },
+  });
+  if (!result.data)
+    throw new Error(result.error?.error?.message ?? "Failed to submit expense request");
+  return toDashboardExpenseItem(result.data);
+}
+
+async function createDraft(
+  fundId: string,
+  submission: ValidatedExpenseSubmission,
+  createKey: string,
+) {
   const client = getApiClient();
   const recipientRef = submission.payeeUpi || submission.payeeName;
 
   const createRes = await client.POST("/v1/funds/{fundId}/expenses", {
     params: {
       path: { fundId },
-      header: { "Idempotency-Key": crypto.randomUUID() },
+      header: { "Idempotency-Key": createKey },
     },
     body: {
       amountPaise: String(submission.amountPaise),
@@ -220,27 +217,7 @@ export async function createExpenseRequest(
     throw new Error(createRes.error?.error?.message ?? "Failed to create expense request");
   }
 
-  if (submission.receiptFile) {
-    await uploadExpenseBill(
-      fundId,
-      createRes.data.id,
-      submission.receiptFile,
-      submission.payeeName,
-    );
-  }
-
-  const submitRes = await client.POST("/v1/funds/{fundId}/expenses/{expenseId}/submit", {
-    params: {
-      path: { fundId, expenseId: createRes.data.id },
-      header: { "Idempotency-Key": crypto.randomUUID() },
-    },
-  });
-  if (submitRes.error || !submitRes.data) {
-    throw new Error(submitRes.error?.error?.message ?? "Failed to submit expense request");
-  }
-
-  const finalData = submitRes.data ?? createRes.data;
-  return toDashboardExpenseItem(finalData);
+  return createRes.data.id;
 }
 
 export async function fetchExpenseItem(
@@ -251,11 +228,7 @@ export async function fetchExpenseItem(
   const res = await client.GET("/v1/funds/{fundId}/expenses/{expenseId}", {
     params: { path: { fundId, expenseId } },
   });
-  if (res.data) {
-    return toDashboardExpenseItem(res.data);
-  }
-
-  return null;
+  return res.data ? toDashboardExpenseItem(res.data) : null;
 }
 
 export async function submitExpenseApproval(

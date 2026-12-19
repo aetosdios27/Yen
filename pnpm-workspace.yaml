@@ -11,3 +11,9 @@ minimumReleaseAgeExclude:
   - "@konto-ledger/types@0.2.0"
 patchedDependencies:
   "@konto-ledger/core@0.2.0": patches/@konto-ledger__core@0.2.0.patch
+# Security floors for transitive dependencies (YEN-105). Drop each once its parent ships the fix.
+overrides:
+  vite: ^8.3.7
+  ws: ^8.23.0
+  semver@^7.0.0: ^7.8.6
+  uuid@^8.3.2: ^11.1.1

@@ -372,10 +372,11 @@ databaseSuite("Postgres fund alerts API", (sql) => {
     const ownerId = await user("Owner");
     const fundId = await createFund(ownerId);
     const owner = appAs({ id: ownerId, role: "owner" });
+    const reviewer = appAs({ id: await user("Reviewer"), role: "approver" });
 
     for (let index = 0; index < 3; index++) {
       const expenseId = await submittedExpense(owner, fundId, "30000");
-      const response = await reject(owner, fundId, expenseId);
+      const response = await reject(reviewer, fundId, expenseId);
       expect(response.status).toBe(200);
     }
     const afterThree = await sql<{ alert_type: string }[]>`
@@ -384,7 +385,7 @@ databaseSuite("Postgres fund alerts API", (sql) => {
     expect(afterThree.map((row) => row.alert_type)).toEqual(["repeated_rejected_requests"]);
 
     const fourth = await submittedExpense(owner, fundId, "30000");
-    expect((await reject(owner, fundId, fourth)).status).toBe(200);
+    expect((await reject(reviewer, fundId, fourth)).status).toBe(200);
     const afterFour = await sql<{ alert_type: string }[]>`
       SELECT alert_type FROM alerts WHERE fund_id = ${fundId}
     `;
@@ -403,8 +404,9 @@ databaseSuite("Postgres fund alerts API", (sql) => {
             }
           : Reflect.get(target, property, target),
     });
-    const owner = appAs(
-      { id: ownerId, role: "owner" },
+    const owner = appAs({ id: ownerId, role: "owner" });
+    const reviewer = appAs(
+      { id: await user("Reviewer"), role: "approver" },
       {
         alertStore: failingHooks,
         logger: { log: (entry) => logged.push(entry) },
@@ -412,7 +414,7 @@ databaseSuite("Postgres fund alerts API", (sql) => {
     );
     const expenseId = await submittedExpense(owner, fundId, "30000");
 
-    const response = await reject(owner, fundId, expenseId);
+    const response = await reject(reviewer, fundId, expenseId);
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ status: "rejected" });
     const failures = logged.filter(

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { use } from "react";
 import { Button } from "../../../../components/button";
+import { DashboardSkeleton } from "../../../../components/workspace/dashboard-skeleton";
 import { useI18n } from "../../../../i18n";
 import { useProductSession } from "../../../../lib/product-session";
 import TreasurerPage, { type TreasurerPageProps } from "../treasurer/page";
@@ -14,7 +15,7 @@ export default function DashboardPage({ params }: TreasurerPageProps) {
   const { session, retry } = useProductSession();
   const { t } = useI18n();
 
-  if (session.kind === "loading") return <p role="status">{t("common.loading")}</p>;
+  if (session.kind === "loading") return <DashboardSkeleton />;
   if (session.kind === "error")
     return (
       <div role="alert" className="flex flex-col items-start gap-3">

@@ -324,6 +324,11 @@ In-memory mode (`MemoryRateLimitStore`) is used when `YEN_ALLOW_MEMORY_STORES=tr
 
 `CLEANUP_INTERVAL_MS` (default `60000`, range `1000`–`3600000`) sets how often PostgreSQL mode runs
 `sweep()` on `idempotency_keys` and `prune()` on `rate_limits`. Each call removes at most 1000 expired rows.
+The same tick checks up to 1000 submitted expenses whose objection windows have closed.
+With quorum, no open objections and a pending, unexpired hold, the API records one system
+`expense.approved` event and the approved state together. The hold remains reserved until payment.
+Locked rows are retried on a later tick. Each expense has its own transaction.
+
 Ticks never overlap. A failed call writes one stderr line, `{"event":"cleanup_failed","task":"...","errorName":"..."}`,
 with no message or stack, and the next tick retries. On `SIGINT` or `SIGTERM` the process stops the scheduler,
 closes the HTTP server, and ends the database pool.

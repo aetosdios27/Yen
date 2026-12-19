@@ -1,7 +1,9 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { paise } from "@yen/shared";
 import { describe, expect, it } from "vitest";
 import { LocaleProvider } from "../../i18n";
+import { formatDate, formatTime } from "../../lib/format";
 import { SANITIZED_DEMO_FUND } from "./fixtures";
 import { FundHeader } from "./fund-header";
 import { FundTimeline } from "./fund-timeline";
@@ -265,6 +267,21 @@ describe("Public Fund Components", () => {
       expect(screen.queryByRole("status")?.textContent).toContain("2026");
     });
 
+    it.each(["en", "hi"] as const)(
+      "formats the saved copy time through src/lib/format in %s",
+      (locale) => {
+        const dataAsOf = "2026-10-30T06:15:00.000Z";
+        render(
+          <LocaleProvider initialLocale={locale}>
+            <PublicFundView fund={{ ...SANITIZED_DEMO_FUND, dataAsOf }} />
+          </LocaleProvider>,
+        );
+
+        const expectedTime = `${formatDate(dataAsOf, { locale })}, ${formatTime(dataAsOf, { locale })}`;
+        expect(screen.getByRole("status").textContent).toContain(expectedTime);
+      },
+    );
+
     it("hides the saved copy notice for a fresh read", () => {
       render(
         <LocaleProvider initialLocale="en">
@@ -274,5 +291,85 @@ describe("Public Fund Components", () => {
 
       expect(screen.queryByRole("status")).toBeNull();
     });
+
+    it.each([
+      [
+        "en",
+        "Expense",
+        "Approved expense paid",
+        "Expense confirmed by bank statement",
+        "Spending request submitted",
+        "A donation was bank matched.",
+      ],
+      [
+        "hi",
+        "खर्च",
+        "स्वीकृत खर्च का भुगतान हुआ",
+        "बैंक विवरण से खर्च की पुष्टि हुई",
+        "खर्च अनुरोध प्रस्तुत हुआ",
+        "बैंक विवरण से दान की पुष्टि हुई",
+      ],
+    ] as const)(
+      "localizes public expense timeline copy in %s without awkward jargon",
+      (locale, badge, paidText, reconciledText, submittedText, donationText) => {
+        render(
+          <LocaleProvider initialLocale={locale}>
+            <FundTimeline
+              timeline={[
+                {
+                  id: "exp-paid",
+                  type: "expense",
+                  title: "An approved expense was marked paid.",
+                  amount: paise(50000),
+                  dateTime: "2026-11-15T13:42:00Z",
+                  status: "pending",
+                  verification: { status: "pending" },
+                },
+                {
+                  id: "exp-reconciled",
+                  type: "expense",
+                  title: "An expense was marked reconciled.",
+                  amount: paise(50000),
+                  dateTime: "2026-11-15T14:00:00Z",
+                  status: "verified",
+                  verification: { status: "verified" },
+                },
+                {
+                  id: "exp-submitted",
+                  type: "expense",
+                  title: "A spending request was submitted.",
+                  amount: paise(0),
+                  dateTime: "2026-11-15T12:00:00Z",
+                  status: "pending",
+                  verification: { status: "pending" },
+                },
+                {
+                  id: "don-1",
+                  type: "donation",
+                  title: "A donation was bank matched.",
+                  amount: paise(100000),
+                  dateTime: "2026-11-15T11:00:00Z",
+                  status: "verified",
+                  verification: { status: "verified" },
+                },
+              ]}
+              onOpenExplainer={() => undefined}
+            />
+          </LocaleProvider>,
+        );
+
+        expect(screen.queryAllByText(/marked paid|marked reconciled/i)).toHaveLength(0);
+        expect(screen.queryByText("Expense paid")).toBeNull();
+        expect(screen.queryByText("खर्च का भुगतान हुआ")).toBeNull();
+        expect(screen.getAllByText(badge)).toHaveLength(3);
+        expect(screen.getByText(paidText)).toBeTruthy();
+        expect(screen.getByText(reconciledText)).toBeTruthy();
+        expect(screen.getByText(submittedText)).toBeTruthy();
+        expect(screen.getByText(donationText)).toBeTruthy();
+        expect(
+          screen.getAllByText(new RegExp(formatDate("2026-11-15T13:42:00Z", { locale }))).length,
+        ).toBeGreaterThan(0);
+      },
+    );
   });
 });
