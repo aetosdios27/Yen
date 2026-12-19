@@ -645,6 +645,8 @@ export const en = {
     noPermission: "Only the fund owner or treasurer can create expenses.",
     title: "New expense request",
     subtitle: "Create an expense for approver review",
+    groupPayment: "Payment",
+    groupEvidence: "Reason and proof",
     amountLabel: "Amount (₹)",
     amountPlaceholder: "0.00",
     amountHint: "Enter an amount in rupees, for example 250.00.",

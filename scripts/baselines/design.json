@@ -40,11 +40,6 @@
     "count": 1
   },
   {
-    "file": "apps/web/src/components/expense-form.tsx",
-    "rule": "arbitrary-value",
-    "count": 1
-  },
-  {
     "file": "apps/web/src/components/fund/fund-header.tsx",
     "rule": "arbitrary-value",
     "count": 1

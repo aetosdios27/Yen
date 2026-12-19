@@ -625,6 +625,8 @@ export const hi: Messages = {
     noPermission: "केवल निधि स्वामी या खजांची खर्च बना सकते हैं।",
     title: "नया खर्च अनुरोध",
     subtitle: "स्वीकृति के लिए खर्च अनुरोध बनाएँ",
+    groupPayment: "भुगतान",
+    groupEvidence: "कारण और प्रमाण",
     amountLabel: "रकम (₹)",
     amountPlaceholder: "0.00",
     amountHint: "रुपये में राशि दर्ज करें, जैसे 250.00।",
