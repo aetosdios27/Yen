@@ -390,11 +390,6 @@
     "count": 19
   },
   {
-    "file": "apps/web/src/components/fund/fund-header.tsx",
-    "rule": "jsx-literal",
-    "count": 1
-  },
-  {
     "file": "apps/web/src/components/fund/index.ts",
     "rule": "barrel-index",
     "count": 1

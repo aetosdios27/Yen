@@ -25,12 +25,10 @@ it.each([
       </LocaleProvider>,
     );
     expect(container.textContent).toContain(label);
-    const badge = container.querySelector("header > div:first-child > span");
     expect(isInaccessible(getByText(label))).toBe(false);
-    expect(badge?.querySelector('[aria-hidden="true"]')?.textContent ?? "").toBe(
-      verification === "anchored" ? "✓" : "",
+    // Only full anchoring earns a check; bank-matched and unverified use other marks.
+    expect(container.querySelector('svg[class*="check"]') !== null).toBe(
+      verification === "anchored",
     );
-    expect(container.textContent?.includes("✓")).toBe(verification === "anchored");
-    expect(container.querySelector("header > div:first-child svg")).toBeNull();
   },
 );
