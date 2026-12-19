@@ -220,21 +220,6 @@
     "count": 1
   },
   {
-    "file": "apps/web/src/app/funds/[fundId]/approvals/[expenseId]/page.tsx",
-    "rule": "file-size",
-    "count": 115
-  },
-  {
-    "file": "apps/web/src/app/funds/[fundId]/approvals/[expenseId]/page.tsx",
-    "rule": "function-size",
-    "count": 105
-  },
-  {
-    "file": "apps/web/src/app/funds/[fundId]/approvals/[expenseId]/page.tsx",
-    "rule": "jsx-literal",
-    "count": 2
-  },
-  {
     "file": "apps/web/src/app/funds/[fundId]/donate/donate-client.tsx",
     "rule": "api-fetch",
     "count": 1

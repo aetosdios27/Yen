@@ -700,6 +700,12 @@ export const hi: Messages = {
     rejectedSuccess: "खर्च अस्वीकार कर दिया गया",
     alreadyApproved: "यह अनुरोध पहले ही स्वीकृत हो चुका है",
     alreadyRejected: "यह अनुरोध अस्वीकार किया जा चुका है",
+    notFoundTitle: "खर्च नहीं मिला",
+    notFoundDescription: "यह खर्च अनुरोध मौजूद नहीं है या आपको इसे देखने की अनुमति नहीं है।",
+    loadErrorTitle: "खर्च लोड नहीं हो सका",
+    loadErrorDescription: "अपना कनेक्शन जाँचें और फिर कोशिश करें।",
+    backToOverview: "फ़ंड सारांश पर लौटें",
+    upiNotProvided: "उपलब्ध नहीं",
   },
   expenseTimeline: {
     title: "अनुरोध की प्रगति",

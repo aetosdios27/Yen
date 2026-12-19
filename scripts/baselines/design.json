@@ -5,11 +5,6 @@
     "count": 6
   },
   {
-    "file": "apps/web/src/app/funds/[fundId]/approvals/[expenseId]/page.tsx",
-    "rule": "arbitrary-value",
-    "count": 2
-  },
-  {
     "file": "apps/web/src/app/verify/page.tsx",
     "rule": "arbitrary-value",
     "count": 13
