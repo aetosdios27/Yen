@@ -26,7 +26,7 @@
     "@yen/policy": "workspace:*",
     "@yen/shared": "workspace:*",
     "autocannon": "^8.0.0",
-    "hono": "4.13.17",
+    "hono": "4.13.26",
     "postgres": "^4.1.0",
     "zod": "^4.6.7"
   },
